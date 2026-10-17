@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
-scripts = sorted((root / 'scripts').glob('*.py'))
+scripts = sorted((root / 'scripts').glob('*.py')) + sorted((root / 'tests').glob('*.py'))
 assert scripts, 'no Python scripts found'
 for p in scripts:
     ast.parse(p.read_text(), filename=str(p))

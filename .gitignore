@@ -9,7 +9,9 @@ venv/
 artifacts/
 results/
 results_repeat/
+results_ci/
 conversion_logs/
+evidence/
 
 # Board/device evidence captures
 device_evidence/
