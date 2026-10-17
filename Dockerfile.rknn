@@ -1,0 +1,4 @@
+# Optional conversion container; larger download / dependency surface.
+FROM rkbase:latest
+RUN python3 -m pip install 'rknn-toolkit2==2.3.2'
+CMD ["bash"]

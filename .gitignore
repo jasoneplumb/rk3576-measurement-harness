@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Generated model artifacts and benchmark outputs (reproducible; keep hashes in manifests)
+artifacts/
+results/
+results_repeat/
+conversion_logs/
+
+# Board/device evidence captures
+device_evidence/
+board_evidence/
+
+# Model binaries anywhere
+*.onnx
+*.rknn
+*.npy
+!Dockerfile.rknn
+
+# Secrets and environment
+.env
+.env.*
+*.pem
+*.key
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Docker build context noise
+*.log
