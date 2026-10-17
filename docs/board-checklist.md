@@ -26,7 +26,9 @@ Work top to bottom; every step produces committed evidence before the next.
 - [ ] Copy `artifacts/small_cnn_rk3576.rknn` + `input.npy` + `reference.npy`
       to the board; verify SHA256 against `model_manifest.json` / conversion log.
 - [ ] `.venv/bin/python scripts/benchmark.py --backend rknn`
-      (default tolerances widen to atol=0.02 / rtol=0.05 for the NPU path).
+      (default NPU-path tolerances atol=2e-3 / rtol=0.05, justified in
+      `artifacts/tolerance_justification.json`; exceeding them is a finding
+      to investigate, not a cue to widen them).
 - [ ] Confirm: finite outputs, within tolerance, 3 runs recorded, raw JSONL kept.
 - [ ] Record repeat-run variation; run once more after a cold boot.
 

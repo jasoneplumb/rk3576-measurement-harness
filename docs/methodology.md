@@ -44,6 +44,42 @@ timed region. Trace/span IDs are generated outside timed intervals.
 4. **Python dispatch:** every boundary includes interpreter overhead.
 5. No clock calibration or confidence intervals are claimed.
 
+## Independent verification
+
+- **Correctness oracle** (`make oracle`): the forward pass is recomputed
+  directly in NumPy from the weights stored in the ONNX file, with no ONNX
+  Runtime involved. Two independent implementations must agree within 1e-5.
+- **Statistics recomputation** (`make verify`): every published summary
+  statistic is recomputed from the raw JSONL samples by a stdlib-only script
+  (no NumPy) and compared; any divergence fails. Runs on the host interpreter,
+  outside the container that produced the numbers.
+- **Evidence bundle** (`make evidence`): raw samples, summaries, manifests,
+  tolerance justification, and conversion logs are packaged into a tar.gz with
+  an internal SHA256SUMS manifest and an external bundle checksum. Packaging
+  refuses evidence that fails recomputation.
+
+## FP16 tolerance basis (RKNN path)
+
+RKNN conversion lowered tensors to float16 even unquantized. The oracle also
+runs an FP16 emulation (inputs, weights, and inter-op activations rounded to
+float16, float32 accumulation) and writes
+`artifacts/tolerance_justification.json`. The default rknn tolerance
+(atol=2e-3, rtol=0.05) must satisfy two conditions: at least 4× the emulated
+fp16 deviation (measured: ~430×), and no more than 25% of the peak output
+magnitude (measured: ~6%) so it can still discriminate wrong outputs. The
+emulation is an empirical scale, **not a bound** — the NPU's accumulation
+order and internals differ (the compiler also rewrote GlobalAveragePool into
+Convs), so board outputs may exceed the tolerance; that outcome is a finding
+to investigate, not noise to be absorbed by silently widening tolerances.
+
+## Output validation
+
+Every sample's output is checked outside the timed region for element count,
+finiteness (NaN/Inf fail regardless of tolerance), and tolerance against the
+stored reference; each run additionally records output shape and dtype from
+one untimed probe call. A malformed output is a recorded failure, never a
+crash and never a silent pass.
+
 ## Claims discipline
 
 - `inference_us` is synchronous API call wall time. It is never reported as
