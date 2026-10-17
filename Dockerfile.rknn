@@ -1,4 +1,8 @@
 # Optional conversion container; larger download / dependency surface.
 FROM rkbase:latest
+# rknn-toolkit2 imports cv2, which needs libGL/glib at runtime.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
 RUN python3 -m pip install 'rknn-toolkit2==2.3.2'
 CMD ["bash"]
