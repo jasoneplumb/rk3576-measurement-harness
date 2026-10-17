@@ -2,24 +2,36 @@
 
 Focus: deterministic tiny CNN, synchronous per-call latency and a fully labeled measurement-coverage report. **Not** a hardware performance claim.
 
+## Quick start
+
+```bash
+make all          # validate + build + model + bench + bench-repeat (gates G1-G4)
+```
+
+Documentation: [methodology & uncertainty](docs/methodology.md) ·
+[host baseline results](docs/results-host-baseline.md) ·
+[board-arrival checklist](docs/board-checklist.md) ·
+project conventions and acceptance gates in [CLAUDE.md](CLAUDE.md).
+
 ## Host Phase A: run on x86_64 Linux with Docker or Podman
 
 ```bash
-cd rk3576_measurement_harness
-docker build -t rkbase:latest -f Dockerfile .
-docker run --rm -v "$PWD":/work -w /work rkbase:latest python3 scripts/make_model.py
-docker run --rm -v "$PWD":/work -w /work rkbase:latest python3 scripts/benchmark.py --backend ort
-docker run --rm -v "$PWD":/work -w /work rkbase:latest python3 scripts/benchmark.py --backend ort --out results_repeat
+make build                 # docker build --platform linux/amd64 -t rkbase:latest .
+make model                 # generate ONNX model + input + reference + manifest
+make bench                 # 30 warmup + 200 iters x 3 runs -> results/
+make bench-repeat          # independent repeat -> results_repeat/
 ```
+
+(The equivalent raw `docker build`/`docker run -v "$PWD":/work -w /work`
+commands are in the Makefile.)
 
 Expected files: `artifacts/{small_cnn.onnx,input.npy,reference.npy,model_manifest.json}` and `results/{ort_samples.jsonl,ort_summary.json}`. Inspect `all_correct == true` and 3 inference medians. ORT measurements are CPU-runtime latency **on the host**, not projected RK3576 NPU latency.
 
 ## Host Phase A extension: convert to RKNN
 
 ```bash
-docker build -t rkbase-convert -f Dockerfile.rknn .
-docker run --rm -v "$PWD":/work -w /work rkbase-convert python3 scripts/convert_rknn.py
-sha256sum artifacts/*.onnx artifacts/*.rknn artifacts/*.npy
+make convert-build         # optional conversion image (large download)
+make convert               # ONNX -> small_cnn_rk3576.rknn, prints SHA256
 ```
 
 This downloads extra Rockchip/PyTorch dependencies. If conversion fails: capture complete logs and tool versions; **do not change opset, layout, or quantization and proceed silently.** RKNN conversion is a separate gate. This initial model is intentionally not quantized.

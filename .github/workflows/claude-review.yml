@@ -1,0 +1,208 @@
+name: Claude Code Review
+
+# Two ways in. Ported from jasoneplumb/soundguardian-device's claude-review.yml
+# 2026-10-17; mechanism unchanged, review criteria adapted to this
+# measurement-harness repo.
+#
+#   pull_request: [labeled]   the ordinary path. Applying `review-requested`
+#                             reviews whatever the PR head is at that moment.
+#
+#   workflow_dispatch         review a NAMED COMMIT, whenever you like. The
+#                             tree reviewed is the `sha` input, not the PR head,
+#                             and the resulting check is published on that same
+#                             commit.
+#
+# The dispatch path exists so a review can examine a pinned commit that is no
+# longer the PR head — *when* the review runs is decoupled from *what* it
+# reviews.
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Pull request number the review is posted to'
+        required: true
+      sha:
+        description: 'Commit to review. The tree checked out, and the commit the check run lands on — NOT necessarily the PR head'
+        required: true
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.label.name == 'review-requested'
+          && contains(github.event.pull_request.labels.*.name, 'review-requested'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+      # Only for the dispatch path, which publishes a `review` check run on the
+      # commit it reviewed. The label path gets its check from the job itself.
+      checks: write
+    env:
+      PR: ${{ github.event_name == 'workflow_dispatch' && inputs.pr || github.event.pull_request.number }}
+    steps:
+      # actions/checkout resolves a `ref` that is not a full 40-character SHA
+      # as a branch or tag NAME, so abbreviated commits die. Operators paste
+      # short SHAs — expand here, before anything depends on it.
+      - name: Resolve the commit to review
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.event.pull_request.head.sha }}
+        run: |
+          sha=$(gh api "repos/${{ github.repository }}/commits/$RAW" --jq .sha)
+          if [ ${#sha} -ne 40 ]; then
+            echo "::error::could not resolve '$RAW' to a full commit SHA (got '$sha')"
+            exit 1
+          fi
+          echo "resolved $RAW -> $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # On the label path this is the PR head, which is what
+          # actions/checkout would have taken anyway. On the dispatch path it is
+          # the whole point.
+          ref: ${{ steps.resolve.outputs.sha }}
+
+      # Capture a timestamp BEFORE the review so the tripwire below can count
+      # only comments posted by THIS run (a stale comment from an earlier run
+      # must not mask a silent failure).
+      - name: Mark review start
+        id: start
+        run: echo "ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # In agent mode (custom prompt) the action does NOT inject PR context —
+      # the prompt must name the repo and PR explicitly, or Claude has nothing
+      # to review and exits after a few turns without posting.
+      - uses: anthropics/claude-code-action@459ad358ae43fea66bfefd0a1f8d840b4b9791fb # v1.0.194
+        id: claude
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ env.PR }}
+            COMMIT UNDER REVIEW: ${{ steps.resolve.outputs.sha }}
+
+            The working directory is checked out at COMMIT UNDER REVIEW. That
+            commit MAY NOT BE the PR's current head — this workflow can be
+            dispatched to review an earlier commit deliberately, and when it is,
+            the later commits are not yours to review.
+
+            So take the diff from git, not from the PR:
+
+                git diff $(git merge-base origin/main HEAD) HEAD
+
+            Do NOT use `gh pr diff` or `gh pr view --json files`. Both return
+            the PR's current head, which is not necessarily what you are
+            reviewing, and a review of the wrong tree that reads as a review of
+            the right one is worse than no review.
+
+            This repository is a minimal, reproducible inference measurement
+            harness for a Radxa ROCK 4D (RK3576). Its product is trustworthy
+            measured baselines with explicit coverage and uncertainty — not
+            performance. Review for:
+            - Logic errors and internal inconsistencies
+            - Measurement-claims discipline: synchronous inference-call wall
+              time must never be labeled accelerator/NPU execution time; host
+              CPU numbers must never be presented as RK3576 performance; RKNN
+              conversion or simulator success must never be treated as
+              evidence of NPU execution
+            - Timed-region integrity: no I/O, correctness comparison, or ID
+              generation inside timed boundaries; warm-up samples excluded
+              from measured data
+            - Provenance regressions: results/summaries losing git commit +
+              dirty flag, container image, runtime versions, or model/input
+              SHA256 fields; coverage maps dropping `NOT measured` entries
+            - Reproducibility regressions: unpinned dependencies, lost seeds,
+              nondeterministic model generation, architecture assumptions that
+              break the linux/amd64 container or future ARM64 board use
+            - Secrets or generated artifacts (*.onnx, *.rknn, *.npy,
+              results*/) slipping into the commit
+
+            Focus on substantive issues. Skip formatting, naming bikeshedding,
+            and anything handled by linters.
+
+            Use `mcp__github_inline_comment__create_inline_comment` (with
+            `confirmed: true`) to post findings on specific lines. Inline
+            anchoring can fail when the commit under review is not the PR head;
+            if it does, put the finding in the summary comment with an explicit
+            `path:line`, and do not drop it.
+
+            Use `gh pr comment` to post a summary comment whose first line is
+
+                🔍 Review verdict: N findings (at ${{ steps.resolve.outputs.sha }})
+
+            — post it even when N is 0. Naming the commit is not decoration: a
+            verdict that does not say which tree it read cannot be checked
+            against the tree it claims to have read.
+
+            Only post GitHub comments — do not output review findings as plain
+            messages.
+          # --max-turns 60: inherited from soundguardian-device, where 40 was
+          # hit by single large spec-review PRs. If 60 is hit, prefer smaller
+          # PRs to raising it further.
+          claude_args: '--model claude-sonnet-5 --max-turns 60 --allowedTools "Read,Grep,Glob,Bash(gh:*),Bash(git:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),mcp__github_inline_comment__create_inline_comment"'
+
+      # Tripwire: a "successful" review that posted nothing is a vacuous gate.
+      # The prompt requires a verdict comment even with zero findings, so zero
+      # comments from this run means the review silently failed — fail the
+      # check loudly instead of green-lighting the PR.
+      - name: Fail if the review posted nothing
+        id: tripwire
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINCE: ${{ steps.start.outputs.ts }}
+        run: |
+          issue=$(gh api "repos/${{ github.repository }}/issues/$PR/comments?per_page=100" \
+            --jq "[.[] | select(.created_at >= \"$SINCE\")] | length")
+          inline=$(gh api "repos/${{ github.repository }}/pulls/$PR/comments?per_page=100" \
+            --jq "[.[] | select(.created_at >= \"$SINCE\")] | length")
+          echo "comments posted by this run — summary: $issue, inline: $inline"
+          if [ "$issue" -eq 0 ] && [ "$inline" -eq 0 ]; then
+            echo "::error::Review run posted no comments — vacuous review gate."
+            exit 1
+          fi
+
+      # DISPATCH PATH ONLY. On the label path GitHub already attaches this job's
+      # result to the PR head as the `review` check; there is nothing to publish.
+      #
+      # On the dispatch path the run is associated with the branch it was
+      # dispatched from, NOT with the commit it read, so the result is written
+      # onto the reviewed commit explicitly, under the same name the label path
+      # produces.
+      #
+      # `always()` so a failed review publishes a failed check rather than no
+      # check. A missing check reads as "not run"; that is the one thing this
+      # must never say when the review did run and disagreed.
+      - name: Publish the review check on the reviewed commit
+        if: always() && github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          TRIPWIRE_OUTCOME: ${{ steps.tripwire.outcome }}
+          REVIEW_SHA: ${{ steps.resolve.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$REVIEW_SHA" ]; then
+            echo "::error::the commit could not be resolved, so there is nothing to publish a check against"
+            exit 1
+          fi
+          conclusion=success
+          if [ "$CLAUDE_OUTCOME" != "success" ] || [ "$TRIPWIRE_OUTCOME" != "success" ]; then
+            conclusion=failure
+          fi
+          echo "claude=$CLAUDE_OUTCOME tripwire=$TRIPWIRE_OUTCOME -> $conclusion"
+          gh api "repos/${{ github.repository }}/check-runs" \
+            -f name='review' \
+            -f head_sha="$REVIEW_SHA" \
+            -f status='completed' \
+            -f conclusion="$conclusion" \
+            -f details_url="$RUN_URL" \
+            -f 'output[title]=Claude Code Review, dispatched against a pinned commit' \
+            -f "output[summary]=Reviewed \`$REVIEW_SHA\` on behalf of PR #$PR. The workflow run that produced this check is $RUN_URL — it was dispatched from a branch whose head is not necessarily this commit, which is why the check is written here explicitly."

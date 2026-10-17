@@ -1,0 +1,48 @@
+name: ci
+
+# Exercises acceptance gates G1-G3 on every push/PR. Timing numbers produced
+# here are NOT baseline data — shared runners have uncontrolled load; the smoke
+# benchmark exists only to gate correctness (benchmark.py exits nonzero when
+# outputs disagree with the stored reference).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Static validation
+        run: python3 scripts/validate_bundle.py
+
+      - name: Build measurement container (G1)
+        run: make build
+
+      - name: Generate deterministic model (G2)
+        run: make model
+
+      - name: Determinism check — regenerate and compare manifest hashes
+        run: |
+          cp artifacts/model_manifest.json /tmp/manifest_first.json
+          make model
+          diff /tmp/manifest_first.json artifacts/model_manifest.json
+
+      - name: Smoke benchmark — correctness gate (G3), reduced iterations
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -e CONTAINER_IMAGE=rkbase:latest \
+            -v "$PWD":/work -w /work rkbase:latest \
+            python3 scripts/benchmark.py --backend ort \
+            --warmup 5 --iterations 20 --repeats 1 --out results_ci
+
+      - name: Upload CI evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results
+          path: |
+            results_ci/
+            artifacts/model_manifest.json
