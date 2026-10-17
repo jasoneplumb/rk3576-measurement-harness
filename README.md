@@ -1,6 +1,13 @@
-# ROCK 4D / RK3576 measurement harness v0.1
+# ROCK 4D / RK3576 measurement harness
+
+[![ci](https://github.com/jasoneplumb/rk3576-measurement-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/jasoneplumb/rk3576-measurement-harness/actions/workflows/ci.yml)
+![target](https://img.shields.io/badge/target-RK3576%20%2F%20ROCK%204D-blue)
+![container](https://img.shields.io/badge/container-ubuntu%2022.04%20amd64-lightgrey)
+![python](https://img.shields.io/badge/python-3.10-blue)
 
 Focus: deterministic tiny CNN, synchronous per-call latency and a fully labeled measurement-coverage report. **Not** a hardware performance claim.
+
+Changes per release: [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 

@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.2.0] - 2026-10-17
+
+Pre-board measurement validity hardening (#1, PR #2).
+
+### Added
+- Per-sample output validation outside the timed region: element count,
+  finiteness (NaN/Inf fail regardless of tolerance), tolerance vs. reference;
+  per-run output shape/dtype from an untimed probe call.
+- Independent NumPy correctness oracle (`make oracle`): forward pass
+  recomputed from ONNX initializers with no ONNX Runtime; agrees with the
+  stored reference to 3.7e-9. FP16 emulation writes
+  `artifacts/tolerance_justification.json`.
+- Stdlib-only statistics recomputation (`make verify`): every published
+  summary statistic recomputed from raw JSONL without NumPy; catches tampered
+  medians, dropped samples, and `all_correct` lies.
+- Checksummed raw-evidence bundle (`make evidence`): tar.gz with internal
+  SHA256SUMS and external bundle checksum; refuses inconsistent evidence.
+- Provenance (summary schema 1.2): immutable container image ID, fully
+  resolved package set, host identity (CPU model, memory, kernel, device-tree
+  model for the board), load averages before/after measurement.
+- 19 stdlib unit tests: timed-boundary containment, stage-sum identity,
+  warm-up exclusion, structural no-reference-in-timed-region guarantee,
+  output-validation edge cases, recompute tamper detection, tolerance-basis
+  staleness. CI runs oracle + tests + smoke-run recomputation.
+
+### Changed
+- Default RKNN tolerance tightened from atol=0.02 to **atol=2e-3** (~430×
+  emulated FP16 deviation, ~6% of peak output magnitude); the old value was
+  ~64% of peak magnitude and could not discriminate wrong outputs. The oracle
+  enforces both margins; a stale justification fails an rknn run loudly.
+
+## [0.1.0] - 2026-10-17
+
+Initial host baseline.
+
+### Added
+- Deterministic Conv/ReLU/Conv/GlobalAveragePool ONNX model generator with
+  fixed seed, stored input, reference output, and SHA256 manifest.
+- Benchmark harness: monotonic `perf_counter_ns` timing of preprocess /
+  synchronous inference call / postprocess; 30 warm-up + 200 measured
+  iterations × 3 runs; raw JSONL samples plus summary with coverage map and
+  uncertainty notes.
+- Pinned Ubuntu 22.04 linux/amd64 measurement container and optional
+  rknn-toolkit2 2.3.2 conversion container (G7: rk3576 artifact built;
+  fp16 lowering, GlobalAveragePool decomposed by the compiler).
+- Measurement methodology and uncertainty documentation; board-arrival
+  integration checklist; host baseline results (gates G1–G6 passed).
+- CI workflow (gates G1–G3) and labeled Claude review workflow.
+
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/releases/tag/v0.1.0
