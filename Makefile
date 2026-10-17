@@ -6,9 +6,10 @@ IMAGE_RKNN   := rkbase-convert:latest
 PLATFORM     := linux/amd64
 DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE=$(1) \
+                -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate all convert-build convert clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -25,7 +26,19 @@ bench-repeat: ## Independent repeat -> results_repeat/
 validate: ## Offline static checks (no numpy/onnx required)
 	python3 scripts/validate_bundle.py
 
-all: validate build model bench bench-repeat
+test: ## Unit tests (measurement boundaries, output validation, recompute) in-container
+	$(call DOCKER_RUN,$(IMAGE)) python3 -m unittest discover -s tests -v
+
+oracle: ## Independent NumPy forward pass + FP16 tolerance justification
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/reference_oracle.py
+
+verify: ## Recompute summary stats from raw samples (stdlib-only, runs on host)
+	python3 scripts/recompute_summary.py results results_repeat
+
+evidence: ## Verify then package checksummed raw-evidence bundle -> evidence/
+	python3 scripts/package_evidence.py
+
+all: validate build model oracle test bench bench-repeat verify
 
 convert-build: ## Build the optional RKNN conversion image (large download)
 	docker build --platform $(PLATFORM) -t $(IMAGE_RKNN) -f Dockerfile.rknn .

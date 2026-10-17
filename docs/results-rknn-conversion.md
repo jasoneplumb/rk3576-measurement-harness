@@ -20,8 +20,9 @@ gate B2 on the physical board.
 
 - Tensors were lowered to **FLOAT16** on the NPU path even with quantization
   disabled (two warnings: `qtype ... set to float16 by default`). Expect
-  reduced precision vs. the fp32 reference — this is why the board-side
-  tolerances default to atol=0.02 / rtol=0.05 in `benchmark.py`.
+  reduced precision vs. the fp32 reference — board-side default tolerances
+  are justified empirically in `artifacts/tolerance_justification.json`
+  (see `docs/methodology.md`, "FP16 tolerance basis").
 - `GlobalAveragePool` was decomposed into additional Conv ops by the compiler;
   the deployed graph is not op-for-op identical to the ONNX graph.
 - Memory footprint reported by the compiler: 70 KB internal, 22 KB weights.

@@ -7,13 +7,21 @@ import hashlib
 import json
 import os
 import platform
-import statistics
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
+
+SCHEMA_VERSION = '1.2'
+STAGES = ('preprocess_us', 'inference_us', 'postprocess_us', 'total_us')
+# Single source of truth for default tolerances; reference_oracle.py imports
+# these so the justification can never describe a tolerance the harness
+# is not actually using.
+ORT_DEFAULT_ATOL = ORT_DEFAULT_RTOL = 1e-5
+RKNN_DEFAULT_ATOL = 2e-3
+RKNN_DEFAULT_RTOL = 0.05
 
 
 def sha(path):
@@ -32,6 +40,46 @@ def git_provenance():
         return {'git_commit':commit.stdout.strip(),'git_dirty':bool(status.stdout.strip())}
     except Exception as e:
         return {'git_commit':None,'git_dirty':None,'git_note':str(e)}
+
+
+def resolved_packages():
+    """Every installed distribution, pinned as name==version (the resolved set,
+    not just the requirements input)."""
+    try:
+        from importlib.metadata import distributions
+        return sorted({f"{d.metadata['Name']}=={d.version}"
+                       for d in distributions() if d.metadata['Name']})
+    except Exception as e:
+        return [f'unavailable: {e}']
+
+
+def host_provenance():
+    """Static host/board identity. Collected once, entirely outside timed regions.
+    Fields are best-effort: /proc paths exist on Linux (container or board), not macOS."""
+    info={'cpu_count':os.cpu_count(),'kernel':platform.release()}
+    def read(p):
+        try: return Path(p).read_text()
+        except Exception: return None
+    cpuinfo=read('/proc/cpuinfo')
+    if cpuinfo:
+        for line in cpuinfo.splitlines():
+            if line.lower().startswith(('model name','hardware','cpu part')):
+                info['cpu_model']=line.split(':',1)[1].strip(); break
+    meminfo=read('/proc/meminfo')
+    if meminfo:
+        try:
+            info['mem_total_kb']=int(meminfo.split('MemTotal:')[1].split('kB')[0].strip())
+        except Exception:
+            pass
+    dt=read('/proc/device-tree/model')  # present on the RK3576 board, absent on x86
+    if dt:
+        info['device_tree_model']=dt.replace('\x00',' ').strip()
+    return info
+
+
+def loadavg():
+    try: return list(os.getloadavg())
+    except Exception: return None
 
 
 class OrtBackend:
@@ -67,11 +115,90 @@ class RknnBackend:
     def close(self): self.rt.release()
 
 
+def load_tolerance_basis(backend, path='artifacts/tolerance_justification.json'):
+    """The justification embedded in a summary must describe the tolerance the
+    harness currently enforces. A stale file (defaults changed, oracle not
+    rerun) is flagged, and on the rknn path — whose tolerance claim rests on
+    it — the run fails loudly instead of embedding stale evidence."""
+    p=Path(path)
+    if not p.exists():
+        return ('heuristic defaults; run scripts/reference_oracle.py to generate '
+                'artifacts/tolerance_justification.json')
+    basis=json.loads(p.read_text())
+    if (basis.get('rknn_default_atol')==RKNN_DEFAULT_ATOL
+            and basis.get('rknn_default_rtol')==RKNN_DEFAULT_RTOL):
+        return basis
+    if backend=='rknn':
+        raise SystemExit(
+            f"FAIL: {path} records atol={basis.get('rknn_default_atol')}/"
+            f"rtol={basis.get('rknn_default_rtol')} but the harness enforces "
+            f'{RKNN_DEFAULT_ATOL}/{RKNN_DEFAULT_RTOL}; rerun scripts/reference_oracle.py')
+    return {'stale':True,
+            'note':'justification does not match current harness defaults; '
+                   'rerun scripts/reference_oracle.py',
+            'recorded':basis}
+
+
 def percentiles(v):
     a=np.asarray(v,dtype=np.float64)
     return {'median_us':float(np.percentile(a,50)), 'p95_us':float(np.percentile(a,95)),
             'min_us':float(np.min(a)), 'max_us':float(np.max(a)),
             'mean_us':float(np.mean(a)), 'stddev_us':float(np.std(a,ddof=1)) if len(a)>1 else None}
+
+
+def timed_iteration(backend, x):
+    """The measured region: contiguous copy -> synchronous infer -> flatten+argmax.
+    Takes no reference data by design: correctness evaluation lives in evaluate()
+    so it cannot contaminate the timed boundaries."""
+    t0=time.perf_counter_ns()
+    prepared=np.array(x, copy=True, dtype=np.float32, order='C')
+    t1=time.perf_counter_ns()
+    actual=backend.infer(prepared)
+    t2=time.perf_counter_ns()
+    arr=np.asarray(actual,dtype=np.float32)
+    flat=arr.reshape(-1)
+    top=int(np.argmax(flat))
+    t3=time.perf_counter_ns()
+    return ({'preprocess_us':(t1-t0)/1000,'inference_us':(t2-t1)/1000,
+             'postprocess_us':(t3-t2)/1000,'total_us':(t3-t0)/1000}, arr, flat, top)
+
+
+def evaluate(flat, ref, atol, rtol):
+    """Output validation: element count, finiteness, tolerance vs reference.
+    Runs OUTSIDE the timed region. Never raises on malformed output — a wrong
+    shape or NaN is a recorded failure, not a crash."""
+    finite=bool(np.isfinite(flat).all())
+    shape_ok=bool(flat.size==ref.size)
+    err=None
+    if shape_ok:
+        worst=float(np.max(np.abs(flat-ref)))
+        if np.isfinite(worst): err=worst
+    correct=bool(shape_ok and finite and np.allclose(flat,ref,atol=atol,rtol=rtol))
+    return {'correct':correct,'finite':finite,'shape_ok':shape_ok,'max_abs_error':err}
+
+
+def run_measurement(backend, backend_name, x, expected, warmup, iterations, repeats, atol, rtol, trace):
+    """warmup calls are made and discarded before each run's measured batch;
+    one extra untimed probe call after each batch records output shape/dtype."""
+    ref=np.asarray(expected,dtype=np.float32).reshape(-1)
+    rows=[]; reports=[]
+    for run in range(repeats):
+        for _ in range(warmup): backend.infer(x)
+        batch={k:[] for k in STAGES}
+        run_rows=[]
+        for i in range(iterations):
+            span=uuid.uuid4().hex[:16]                      # outside measured intervals
+            durations,arr,flat,top=timed_iteration(backend,x)
+            check=evaluate(flat,ref,atol,rtol)              # outside measured intervals
+            for k,v in durations.items(): batch[k].append(v)
+            run_rows.append({'run':run,'iteration':i,'trace_id':trace,'span_id':span,
+                             'backend':backend_name,'argmax':top,**check,**durations})
+        probe=np.asarray(backend.infer(x))                  # untimed, after the batch
+        reports.append({'run':run,'stages':{k:percentiles(v) for k,v in batch.items()},
+                        'all_correct':all(r['correct'] for r in run_rows),
+                        'output_shape':list(probe.shape),'output_dtype':str(probe.dtype)})
+        rows.extend(run_rows)
+    return rows, reports
 
 
 def main():
@@ -91,72 +218,65 @@ def main():
         p.error('iterations/repeats must be positive; warmup must not be negative')
     if a.model is None:
         a.model = 'artifacts/small_cnn.onnx' if a.backend=='ort' else 'artifacts/small_cnn_rk3576.rknn'
-    a.atol= a.atol if a.atol is not None else (1e-5 if a.backend=='ort' else .02)
-    a.rtol= a.rtol if a.rtol is not None else (1e-5 if a.backend=='ort' else .05)
+    a.atol= a.atol if a.atol is not None else (ORT_DEFAULT_ATOL if a.backend=='ort' else RKNN_DEFAULT_ATOL)
+    a.rtol= a.rtol if a.rtol is not None else (ORT_DEFAULT_RTOL if a.backend=='ort' else RKNN_DEFAULT_RTOL)
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
     x=np.load(a.input,allow_pickle=False).astype(np.float32)
     expected=np.load(a.reference,allow_pickle=False)
+    tolerance_basis=load_tolerance_basis(a.backend)
     backend=OrtBackend(a.model) if a.backend=='ort' else RknnBackend(a.model)
-    rows=[]; reports=[]; correctness=[]
     trace=uuid.uuid4().hex
+    load_pre=loadavg()
     try:
-        for run in range(a.repeats):
-            for _ in range(a.warmup): backend.infer(x)
-            batch={'preprocess_us':[],'inference_us':[],'postprocess_us':[],'total_us':[]}
-            for i in range(a.iterations):
-                span=uuid.uuid4().hex[:16] # outside measured intervals
-                t0=time.perf_counter_ns()
-                prepared=np.array(x, copy=True, dtype=np.float32, order='C')
-                t1=time.perf_counter_ns()
-                actual=backend.infer(prepared)
-                t2=time.perf_counter_ns()
-                flat=np.asarray(actual,dtype=np.float32).reshape(-1)
-                top=int(np.argmax(flat))
-                t3=time.perf_counter_ns()
-                ref=np.asarray(expected,dtype=np.float32).reshape(-1)
-                ok=bool(np.allclose(flat,ref,atol=a.atol,rtol=a.rtol))
-                worst=float(np.max(np.abs(flat-ref))) if flat.shape==ref.shape else None
-                correctness.append(ok)
-                durations={'preprocess_us':(t1-t0)/1000,'inference_us':(t2-t1)/1000,
-                           'postprocess_us':(t3-t2)/1000,'total_us':(t3-t0)/1000}
-                for k,v in durations.items(): batch[k].append(v)
-                rows.append({'run':run,'iteration':i,'trace_id':trace,'span_id':span,
-                             'backend':a.backend,'correct':ok,'max_abs_error':worst,
-                             'argmax':top,**durations})
-            reports.append({'run':run,'stages':{k:percentiles(v) for k,v in batch.items()},
-                            'all_correct':all(r['correct'] for r in rows if r['run']==run)})
+        rows,reports=run_measurement(backend,a.backend,x,expected,
+                                     a.warmup,a.iterations,a.repeats,a.atol,a.rtol,trace)
     finally: backend.close()
+    load_post=loadavg()
+    all_correct=all(r['correct'] for r in rows)
     medians=[r['stages']['inference_us']['median_us'] for r in reports]
-    metadata={'schema_version':'1.1','utc':datetime.now(timezone.utc).isoformat(),
+    metadata={'schema_version':SCHEMA_VERSION,'utc':datetime.now(timezone.utc).isoformat(),
               'backend':a.backend,'runtime':backend.runtime,
               'runtime_version':backend.runtime_version,'numpy_version':np.__version__,
               **git_provenance(),
               'container_image':os.environ.get('CONTAINER_IMAGE'),
+              'container_image_id':os.environ.get('CONTAINER_IMAGE_ID') or None,
+              'resolved_packages':resolved_packages(),
+              'host':host_provenance(),
+              'loadavg_pre':load_pre,'loadavg_post':load_post,
               'trace_id':trace,'platform':platform.platform(),
               'machine':platform.machine(),'python':platform.python_version(),
               'model_file':a.model,'model_sha256':sha(a.model),
               'input_sha256':sha(a.input),'reference_sha256':sha(a.reference),
               'warmup':a.warmup,'iterations':a.iterations,'repeats':a.repeats,
               'clock':'time.perf_counter_ns','clock_info':str(time.get_clock_info('perf_counter')),
-              'atol':a.atol,'rtol':a.rtol,'all_correct':all(correctness),
+              'atol':a.atol,'rtol':a.rtol,'tolerance_basis':tolerance_basis,
+              'all_correct':all_correct,
               'run_inference_median_us':medians,'run_median_range_us':max(medians)-min(medians),
               'run_reports':reports,
               'coverage':{'host_preprocess_copy':'observed wall time',
                           'runtime_inference_call':'observed wall time, includes binding/scheduling overhead',
                           'postprocess_argmax':'observed wall time',
+                          'output_validation':'shape, finiteness, tolerance vs stored reference (observed, outside timed region)',
                           'npu_execution':'NOT independently observed',
                           'memory_bandwidth':'NOT measured',
                           'power':'NOT measured','thermal':'NOT measured'},
               'uncertainty_notes':['No clock calibration or confidence interval claimed',
                                    'Wall-clock measurements include Python/OS jitter',
                                    'Short operations can be dominated by call overhead',
-                                   'Each repeat is a separate warmup+measurement batch']}
+                                   'Each repeat is a separate warmup+measurement batch',
+                                   'Load averages are snapshots, not a controlled-environment guarantee']}
     (out/f'{a.backend}_samples.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
     (out/f'{a.backend}_summary.json').write_text(json.dumps(metadata,indent=2)+'\n')
     print(json.dumps({'backend':a.backend,'run_inference_median_us':medians,
                       'median_range_us':metadata['run_median_range_us'],
-                      'correct':all(correctness),
+                      'correct':all_correct,
                       'sample_count':len(rows),'summary':str(out/f'{a.backend}_summary.json')},indent=2))
-    if not all(correctness): raise SystemExit('FAIL: outputs disagree with reference (see summary and samples)')
+    if not all_correct:
+        bad=sum(1 for r in rows if not r['correct'])
+        nonfinite=sum(1 for r in rows if not r['finite'])
+        shape_bad=sum(1 for r in rows if not r['shape_ok'])
+        raise SystemExit(f'FAIL: {bad}/{len(rows)} samples failed validation '
+                         f'(non-finite: {nonfinite}, shape mismatch: {shape_bad}); '
+                         'see summary and samples')
 
 if __name__=='__main__': main()
