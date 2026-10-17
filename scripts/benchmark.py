@@ -20,9 +20,24 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def git_provenance():
+    """Best-effort git commit + dirty state; None fields when git/.git unavailable."""
+    import subprocess
+    try:
+        commit=subprocess.run(['git','rev-parse','HEAD'],capture_output=True,text=True,timeout=10)
+        if commit.returncode!=0:
+            return {'git_commit':None,'git_dirty':None,
+                    'git_note':commit.stderr.strip() or 'git unavailable'}
+        status=subprocess.run(['git','status','--porcelain'],capture_output=True,text=True,timeout=10)
+        return {'git_commit':commit.stdout.strip(),'git_dirty':bool(status.stdout.strip())}
+    except Exception as e:
+        return {'git_commit':None,'git_dirty':None,'git_note':str(e)}
+
+
 class OrtBackend:
     def __init__(self,path):
         import onnxruntime as ort
+        self.runtime='onnxruntime'; self.runtime_version=ort.__version__
         o=ort.SessionOptions(); o.intra_op_num_threads=1; o.inter_op_num_threads=1
         o.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.session=ort.InferenceSession(path,sess_options=o,providers=['CPUExecutionProvider'])
@@ -34,6 +49,12 @@ class OrtBackend:
 class RknnBackend:
     def __init__(self,path):
         from rknnlite.api import RKNNLite
+        self.runtime='rknn-toolkit-lite2'
+        try:
+            from importlib.metadata import version
+            self.runtime_version=version('rknn-toolkit-lite2')
+        except Exception:
+            self.runtime_version=None
         self.rt=RKNNLite()
         ret=self.rt.load_rknn(path)
         if ret!=0: raise RuntimeError(f'RKNN load_rknn: {ret}')
@@ -106,8 +127,12 @@ def main():
                             'all_correct':all(r['correct'] for r in rows if r['run']==run)})
     finally: backend.close()
     medians=[r['stages']['inference_us']['median_us'] for r in reports]
-    metadata={'schema_version':'1.0','utc':datetime.now(timezone.utc).isoformat(),
-              'backend':a.backend,'trace_id':trace,'platform':platform.platform(),
+    metadata={'schema_version':'1.1','utc':datetime.now(timezone.utc).isoformat(),
+              'backend':a.backend,'runtime':backend.runtime,
+              'runtime_version':backend.runtime_version,'numpy_version':np.__version__,
+              **git_provenance(),
+              'container_image':os.environ.get('CONTAINER_IMAGE'),
+              'trace_id':trace,'platform':platform.platform(),
               'machine':platform.machine(),'python':platform.python_version(),
               'model_file':a.model,'model_sha256':sha(a.model),
               'input_sha256':sha(a.input),'reference_sha256':sha(a.reference),
