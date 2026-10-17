@@ -115,6 +115,30 @@ class RknnBackend:
     def close(self): self.rt.release()
 
 
+def load_tolerance_basis(backend, path='artifacts/tolerance_justification.json'):
+    """The justification embedded in a summary must describe the tolerance the
+    harness currently enforces. A stale file (defaults changed, oracle not
+    rerun) is flagged, and on the rknn path — whose tolerance claim rests on
+    it — the run fails loudly instead of embedding stale evidence."""
+    p=Path(path)
+    if not p.exists():
+        return ('heuristic defaults; run scripts/reference_oracle.py to generate '
+                'artifacts/tolerance_justification.json')
+    basis=json.loads(p.read_text())
+    if (basis.get('rknn_default_atol')==RKNN_DEFAULT_ATOL
+            and basis.get('rknn_default_rtol')==RKNN_DEFAULT_RTOL):
+        return basis
+    if backend=='rknn':
+        raise SystemExit(
+            f"FAIL: {path} records atol={basis.get('rknn_default_atol')}/"
+            f"rtol={basis.get('rknn_default_rtol')} but the harness enforces "
+            f'{RKNN_DEFAULT_ATOL}/{RKNN_DEFAULT_RTOL}; rerun scripts/reference_oracle.py')
+    return {'stale':True,
+            'note':'justification does not match current harness defaults; '
+                   'rerun scripts/reference_oracle.py',
+            'recorded':basis}
+
+
 def percentiles(v):
     a=np.asarray(v,dtype=np.float64)
     return {'median_us':float(np.percentile(a,50)), 'p95_us':float(np.percentile(a,95)),
@@ -199,10 +223,7 @@ def main():
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
     x=np.load(a.input,allow_pickle=False).astype(np.float32)
     expected=np.load(a.reference,allow_pickle=False)
-    tj=Path('artifacts/tolerance_justification.json')
-    tolerance_basis=(json.loads(tj.read_text()) if tj.exists() else
-        'heuristic defaults; run scripts/reference_oracle.py to generate '
-        'artifacts/tolerance_justification.json')
+    tolerance_basis=load_tolerance_basis(a.backend)
     backend=OrtBackend(a.model) if a.backend=='ort' else RknnBackend(a.model)
     trace=uuid.uuid4().hex
     load_pre=loadavg()
