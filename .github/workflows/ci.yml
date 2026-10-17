@@ -25,6 +25,12 @@ jobs:
       - name: Generate deterministic model (G2)
         run: make model
 
+      - name: Independent oracle + FP16 tolerance justification
+        run: make oracle
+
+      - name: Unit tests (measurement boundaries, validation, recompute)
+        run: make test
+
       - name: Determinism check — regenerate and compare manifest hashes
         run: |
           cp artifacts/model_manifest.json /tmp/manifest_first.json
@@ -38,6 +44,9 @@ jobs:
             -v "$PWD":/work -w /work rkbase:latest \
             python3 scripts/benchmark.py --backend ort \
             --warmup 5 --iterations 20 --repeats 1 --out results_ci
+
+      - name: Independently recompute smoke-run statistics
+        run: python3 scripts/recompute_summary.py results_ci
 
       - name: Upload CI evidence
         uses: actions/upload-artifact@v4
