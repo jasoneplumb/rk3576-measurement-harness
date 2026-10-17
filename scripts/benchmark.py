@@ -16,6 +16,12 @@ import numpy as np
 
 SCHEMA_VERSION = '1.2'
 STAGES = ('preprocess_us', 'inference_us', 'postprocess_us', 'total_us')
+# Single source of truth for default tolerances; reference_oracle.py imports
+# these so the justification can never describe a tolerance the harness
+# is not actually using.
+ORT_DEFAULT_ATOL = ORT_DEFAULT_RTOL = 1e-5
+RKNN_DEFAULT_ATOL = 2e-3
+RKNN_DEFAULT_RTOL = 0.05
 
 
 def sha(path):
@@ -188,8 +194,8 @@ def main():
         p.error('iterations/repeats must be positive; warmup must not be negative')
     if a.model is None:
         a.model = 'artifacts/small_cnn.onnx' if a.backend=='ort' else 'artifacts/small_cnn_rk3576.rknn'
-    a.atol= a.atol if a.atol is not None else (1e-5 if a.backend=='ort' else 2e-3)
-    a.rtol= a.rtol if a.rtol is not None else (1e-5 if a.backend=='ort' else .05)
+    a.atol= a.atol if a.atol is not None else (ORT_DEFAULT_ATOL if a.backend=='ort' else RKNN_DEFAULT_ATOL)
+    a.rtol= a.rtol if a.rtol is not None else (ORT_DEFAULT_RTOL if a.backend=='ort' else RKNN_DEFAULT_RTOL)
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
     x=np.load(a.input,allow_pickle=False).astype(np.float32)
     expected=np.load(a.reference,allow_pickle=False)

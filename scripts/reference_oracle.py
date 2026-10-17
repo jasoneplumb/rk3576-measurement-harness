@@ -23,8 +23,9 @@ import numpy as np
 import onnx
 from onnx import numpy_helper
 
-RKNN_DEFAULT_ATOL = 2e-3   # keep in sync with benchmark.py defaults
-RKNN_DEFAULT_RTOL = 0.05
+# The justification must describe the tolerance the harness actually uses.
+from benchmark import RKNN_DEFAULT_ATOL, RKNN_DEFAULT_RTOL
+
 MAX_ATOL_FRACTION_OF_OUTPUT = 0.25  # above this, the tolerance stops discriminating
 
 
