@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-10-20
+
+Runtime alignment and loaded-runtime provenance.
+
 ### Added
 - `runtime_library` summary field: the actually loaded librknnrt path +
   SHA256 from `/proc/self/maps` — RKNNLite hard-loads
@@ -85,7 +89,8 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/releases/tag/v0.1.0
