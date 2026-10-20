@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `runtime_library` summary field: the actually loaded librknnrt path +
+  SHA256 from `/proc/self/maps` — RKNNLite hard-loads
+  `/usr/lib/librknnrt.so` and ignores `LD_LIBRARY_PATH`, so the pip package
+  version alone does not identify the runtime.
+- Runtime-aligned board invocation (librknnrt 2.3.2): outputs bit-identical
+  to all 2.3.0 runs; medians 1125.2–1129.2 µs, just below the 2.3.0
+  envelope. Board image identity recorded (rsdk radxa-rk3576 bookworm KDE,
+  2026-01-13).
+
 ## [0.3.0] - 2026-10-20
 
 Board gates B1–B3 on the physical ROCK 4D.

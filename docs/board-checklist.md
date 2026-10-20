@@ -45,9 +45,14 @@ Progress and evidence: see `docs/results-board-baseline.md` (2026-10-20).
 
 ## 5. Follow-ups
 
-- [ ] Align system librknnrt to 2.3.2 (vendor demo bundles it; system has
-      2.3.0) and re-run to check for output or latency shifts.
-- [ ] Record flashed image filename + SHA256 when known; visually confirm
-      hw revision silkscreen.
-- [ ] Make Wi-Fi power-save off persistent (NetworkManager conf.d) if the
-      board stays on Wi-Fi.
+- [x] librknnrt aligned to 2.3.2 (2.3.0 backed up as
+      `librknnrt.so.2.3.0.bak`); re-run bit-identical outputs, medians just
+      below the 2.3.0 envelope. Summaries now record the loaded runtime's
+      path + SHA256 (`runtime_library`).
+- [x] Image identity recorded from `/etc/radxa_image_fingerprint` (rsdk
+      `radxa-rk3576` bookworm KDE, 2026-01-13). Original `.img` SHA256
+      unavailable — file not retained.
+- [ ] Visually confirm hw revision silkscreen (expect 1.1).
+- [x] Wi-Fi power-save off persisted via
+      `/etc/NetworkManager/conf.d/wifi-powersave-off.conf`; idle system
+      suspend disabled by operator.

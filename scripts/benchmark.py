@@ -110,6 +110,17 @@ class RknnBackend:
         if ret!=0: raise RuntimeError(f'RKNN load_rknn: {ret}')
         ret=self.rt.init_runtime(core_mask=RKNNLite.NPU_CORE_0)
         if ret!=0: raise RuntimeError(f'RKNN init_runtime: {ret}; verify driver/runtime')
+        # The pip package version does not identify the loaded librknnrt (RKNNLite
+        # hard-loads /usr/lib/librknnrt.so); record the actually mapped library.
+        self.runtime_library=None
+        try:
+            for line in Path('/proc/self/maps').read_text().splitlines():
+                if 'librknnrt' in line:
+                    p=line.split()[-1]
+                    self.runtime_library={'path':p,'sha256':sha(p)}
+                    break
+        except Exception:
+            pass
     def infer(self,x):
         result=self.rt.inference(inputs=[x], data_format=['nchw'])
         if result is None: raise RuntimeError('RKNN inference returned None')
@@ -238,7 +249,9 @@ def main():
     medians=[r['stages']['inference_us']['median_us'] for r in reports]
     metadata={'schema_version':SCHEMA_VERSION,'utc':datetime.now(timezone.utc).isoformat(),
               'backend':a.backend,'runtime':backend.runtime,
-              'runtime_version':backend.runtime_version,'numpy_version':np.__version__,
+              'runtime_version':backend.runtime_version,
+              'runtime_library':getattr(backend,'runtime_library',None),
+              'numpy_version':np.__version__,
               **git_provenance(),
               'container_image':os.environ.get('CONTAINER_IMAGE'),
               'container_image_id':os.environ.get('CONTAINER_IMAGE_ID') or None,
