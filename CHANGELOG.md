@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Board baseline (gates B1–B3) on the physical ROCK 4D / RK3576:
+  `docs/results-board-baseline.md`. 1200/1200 NPU samples within tolerance;
+  every sample's max_abs_error (4.6194e-6) is identical to the oracle's
+  host-emulated FP16 deviation. Inference-call medians 1131.5–1160.2 µs
+  across six runs in two invocations.
+- `device_probe.sh` now records NPU platform devices and DRM render nodes
+  (vendor 6.1 kernels expose the NPU via DRM, not `/dev/rknpu*`).
+
+### Changed
+- Board result directories and evidence captures are gitignored, so they no
+  longer mark the measured code tree dirty in `git_dirty` provenance
+  (untracked non-ignored files still count as dirty, deliberately).
+
 ## [0.2.0] - 2026-10-17
 
 Pre-board measurement validity hardening (#1, PR #2).

@@ -10,8 +10,13 @@ artifacts/
 results/
 results_repeat/
 results_ci/
+results_board*/
 conversion_logs/
 evidence/
+
+# Board evidence pulled from the device (summarized in docs/)
+board_evidence*
+board_results.tgz
 
 # Board/device evidence captures
 device_evidence/

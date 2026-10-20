@@ -11,6 +11,11 @@ mkdir -p "$DEST"
   printf '\nPython: '; python3 --version || true
   printf '\nCPU: '; lscpu 2>/dev/null || true
   printf '\nNPU nodes:\n'; ls -la /dev/rknpu* 2>&1 || true
+  # Vendor 6.1 kernels expose the NPU as a DRM render node, not /dev/rknpu*
+  printf '\nNPU platform devices:\n'; for d in /sys/devices/platform/*npu*; do
+    [ -e "$d/uevent" ] && printf '%s\n' "$d" && cat "$d/uevent"
+  done 2>/dev/null || true
+  printf '\nDRM render nodes:\n'; ls -la /dev/dri 2>&1 || true
   printf '\nNPU devfreq:\n'; find /sys/class/devfreq -maxdepth 2 -type f -name cur_freq -print -exec cat {} \; 2>/dev/null || true
   printf '\nUSB:\n'; lsusb 2>&1 || true
   printf '\nALSA:\n'; arecord -l 2>&1 || true

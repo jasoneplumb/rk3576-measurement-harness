@@ -36,6 +36,8 @@ def git_provenance():
         if commit.returncode!=0:
             return {'git_commit':None,'git_dirty':None,
                     'git_note':commit.stderr.strip() or 'git unavailable'}
+        # untracked non-ignored files count as dirty: an un-added source file can
+        # change behavior; venvs/result dirs are kept clean via .gitignore instead
         status=subprocess.run(['git','status','--porcelain'],capture_output=True,text=True,timeout=10)
         return {'git_commit':commit.stdout.strip(),'git_dirty':bool(status.stdout.strip())}
     except Exception as e:
