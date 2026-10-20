@@ -55,19 +55,22 @@ models, for this model and input.
 
 ### Inference-call wall time (not NPU execution time)
 
-| Invocation | librknnrt | Run medians (µs) | within-invocation spread |
-|---|---|---|---|
-| 1 | 2.3.0 | 1131.5 / 1138.7 / 1140.6 | 9.1 µs |
-| 2 | 2.3.0 | 1139.2 / 1151.7 / 1160.2 | 21.0 µs |
-| 3 (cold boot) | 2.3.0 | 1150.4 / 1149.8 / 1144.3 | 6.1 µs |
-| 4 | 2.3.0 | 1153.4 / 1156.9 / 1155.8 | 3.5 µs |
-| 5 (runtime aligned) | 2.3.2 | 1125.2 / 1125.8 / 1129.2 | 4.0 µs |
+| Invocation | librknnrt | Run medians (µs) | p95 run0 (µs) | within-invocation spread |
+|---|---|---|---|---|
+| 1 | 2.3.0 | 1131.5 / 1138.7 / 1140.6 | 1235 | 9.1 µs |
+| 2 | 2.3.0 | 1139.2 / 1151.7 / 1160.2 | 1253 | 21.0 µs |
+| 3 (cold boot) | 2.3.0 | 1150.4 / 1149.8 / 1144.3 | 1243 | 6.1 µs |
+| 4 | 2.3.0 | 1153.4 / 1156.9 / 1155.8 | 1294 | 3.5 µs |
+| 5 (runtime aligned) | 2.3.2 | 1125.2 / 1125.8 / 1129.2 | 1262 | 4.0 µs |
 
 Six-run median spread (invocations 1–2): 28.7 µs (~2.5%). The cold-boot
 invocation (fresh reboot, ~45 s settle, load average ≈0.15) landed inside
 that envelope with the same uniform max_abs_error (4.6194e-6 on all 600
 samples), so no cold-start effect on correctness or latency was observed at
 this model size.
+
+Stage medians: preprocess ≈22 µs, postprocess ≈41 µs (A53/A72-class CPU;
+compare 3/6.4 µs on the x86 host), total ≈1.2 ms per call.
 
 ### Runtime alignment (2026-10-20)
 
@@ -88,9 +91,7 @@ version. Findings:
   and single aligned invocation.
 - Invocations 4–5 ran with a locally modified `benchmark.py` (the
   `runtime_library` provenance addition, under review in the same change);
-  their summaries honestly record `git_dirty: true` at commit `7131a50`. Stage medians: preprocess ≈22 µs,
-postprocess ≈41 µs (A53/A72-class CPU; compare 3/6.4 µs on the x86 host),
-total ≈1.2 ms per call.
+  their summaries honestly record `git_dirty: true` at commit `7131a50`.
 
 Host-vs-board comparison stays qualitative: the ~60 µs host ORT figures and
 the ~1.14 ms board figures measure different runtimes with different wrapper
