@@ -33,7 +33,8 @@ Progress and evidence: see `docs/results-board-baseline.md` (2026-10-20).
       on every sample — identical to the oracle's emulated fp16 deviation.
 - [x] Repeat-run variation recorded (two invocations, six runs, ~2.5% median
       spread).
-- [ ] Cold-boot repeat still pending.
+- [x] Cold-boot repeat (2026-10-20): medians 1144.3–1150.4 µs, inside the
+      warm-session envelope; identical max_abs_error on all 600 samples.
 
 ## 4. Reporting
 
@@ -44,7 +45,6 @@ Progress and evidence: see `docs/results-board-baseline.md` (2026-10-20).
 
 ## 5. Follow-ups
 
-- [ ] Cold-boot benchmark repeat.
 - [ ] Align system librknnrt to 2.3.2 (vendor demo bundles it; system has
       2.3.0) and re-run to check for output or latency shifts.
 - [ ] Record flashed image filename + SHA256 when known; visually confirm

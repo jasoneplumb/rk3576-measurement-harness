@@ -11,7 +11,9 @@ All notable changes to this project are documented here. The format follows
   `docs/results-board-baseline.md`. 1200/1200 NPU samples within tolerance;
   every sample's max_abs_error (4.6194e-6) is identical to the oracle's
   host-emulated FP16 deviation. Inference-call medians 1131.5–1160.2 µs
-  across six runs in two invocations.
+  across six runs in two invocations; a cold-boot invocation (3 further runs,
+  1800 samples total) landed inside that envelope with the same uniform
+  error.
 - `device_probe.sh` now records NPU platform devices and DRM render nodes
   (vendor 6.1 kernels expose the NPU via DRM, not `/dev/rknpu*`).
 
