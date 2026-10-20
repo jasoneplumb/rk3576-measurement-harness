@@ -2,42 +2,51 @@
 
 Work top to bottom; every step produces committed evidence before the next.
 
+Progress and evidence: see `docs/results-board-baseline.md` (2026-10-20).
+
 ## 1. Physical + OS bring-up
 
-- [ ] Inspect board: confirm silkscreen hw revision (expect 1.1) and RAM size
-      advertised 6 GB — verify with `MemTotal` after boot.
-- [ ] Flash the official Radxa Debian image for ROCK 4D (vendor kernel —
-      required for NPU driver compatibility). Record image filename + SHA256.
-- [ ] First boot, network up, `apt-get update` succeeds.
-- [ ] Run `bash scripts/device_probe.sh board_evidence` and commit the summary
-      (device-tree model, kernel, MemTotal, /dev/rknpu* presence, dmesg excerpt).
+- [x] RAM verified: MemTotal 6,065,600 kB (≈6 GB as advertised).
+      Silkscreen hw revision not yet visually confirmed.
+- [x] Vendor Debian 12 image running (kernel `6.1.84-13-rk2410-nocsf`).
+      Image filename + SHA256 not recorded (board arrived pre-flashed by user).
+- [x] Network up at 192.168.1.210; `apt-get update` succeeds.
+- [x] `device_probe.sh` run; evidence summarized in results doc. Note: no
+      `/dev/rknpu*` on this kernel — NPU is a DRM device (probe updated).
 
 ## 2. Vendor NPU smoke test (gate B1)
 
-- [ ] Run the official Radxa RK3576 NPU demo
-      (https://docs.radxa.com/en/rock4/rock4d/application-dev/npu/npu-test).
-- [ ] Record stdout, librknnrt version, driver version, image version.
-- [ ] Failure here is a driver/firmware investigation, **not** benchmark data.
+- [x] Official Radxa YOLOv5 demo ran; detections match docs sample.
+- [x] Recorded: demo librknnrt 2.3.2, system librknnrt 2.3.0, driver 0.9.8.
 
 ## 3. Our model on the NPU (gates B2–B3)
 
-- [ ] `python3 -m venv --system-site-packages .venv` and install
-      `rknn-toolkit-lite2==2.3.2` (match the conversion toolkit version).
-- [ ] Copy `artifacts/small_cnn_rk3576.rknn` + `input.npy` + `reference.npy`
-      + `tolerance_justification.json` to the board (keep the `artifacts/`
-      layout); verify SHA256 against `model_manifest.json` / conversion log.
-      Without the justification file, board summaries fall back to a
-      "heuristic defaults" note — and a stale one fails the rknn run loudly.
-- [ ] `.venv/bin/python scripts/benchmark.py --backend rknn`
-      (default NPU-path tolerances atol=2e-3 / rtol=0.05, justified in
-      `artifacts/tolerance_justification.json`; exceeding them is a finding
-      to investigate, not a cue to widen them).
-- [ ] Confirm: finite outputs, within tolerance, 3 runs recorded, raw JSONL kept.
-- [ ] Record repeat-run variation; run once more after a cold boot.
+- [x] venv with `rknn-toolkit-lite2==2.3.2` (required `sudo apt-get install
+      python3-venv` first; `--system-site-packages` not needed — numpy came
+      from pip).
+- [x] Artifacts copied with SHA256 verification (tar-over-ssh; board has no
+      rsync by default).
+- [x] `benchmark.py --backend rknn` — run detached (`nohup`) so Wi-Fi drops
+      cannot truncate a run.
+- [x] 1200/1200 samples finite and within atol=2e-3; max_abs_error 4.6194e-6
+      on every sample — identical to the oracle's emulated fp16 deviation.
+- [x] Repeat-run variation recorded (two invocations, six runs, ~2.5% median
+      spread).
+- [ ] Cold-boot repeat still pending.
 
 ## 4. Reporting
 
-- [ ] Add board summary to `docs/` with full provenance (board image, kernel,
-      librknnrt, rknn-toolkit-lite2 versions, hashes).
-- [ ] Keep host-vs-board comparisons qualitative; latency semantics differ
-      (see `docs/methodology.md`).
+- [x] `docs/results-board-baseline.md` with full provenance (kernel,
+      librknnrt 2.3.0 vs toolkit 2.3.2 mismatch noted, driver 0.9.8, hashes).
+- [x] Host-vs-board comparison kept qualitative (different runtimes, wrapper
+      semantics, silicon).
+
+## 5. Follow-ups
+
+- [ ] Cold-boot benchmark repeat.
+- [ ] Align system librknnrt to 2.3.2 (vendor demo bundles it; system has
+      2.3.0) and re-run to check for output or latency shifts.
+- [ ] Record flashed image filename + SHA256 when known; visually confirm
+      hw revision silkscreen.
+- [ ] Make Wi-Fi power-save off persistent (NetworkManager conf.d) if the
+      board stays on Wi-Fi.
