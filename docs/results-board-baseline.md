@@ -66,11 +66,12 @@ semantics on different silicon.
 
 ## Environment and uncertainty notes
 
-- The board dropped off Wi-Fi for ~60 s immediately after the B1 demo
-  (uptime shows no reboot — network dropout, not a crash). Wi-Fi power-save
-  was disabled afterwards (`iw dev wlan0 set power_save off`, not persistent
-  across reboots). Benchmarks ran detached (`nohup`) so connectivity cannot
-  truncate runs.
+- The board dropped off the network for ~60 s immediately after the B1 demo
+  (uptime continuity rules out a reboot). Most plausible cause in hindsight:
+  the desktop image's idle **system suspend**, since disabled by the operator
+  (2026-10-20); Wi-Fi power-save was also disabled
+  (`iw dev wlan0 set power_save off`, not persistent across reboots).
+  Benchmarks ran detached (`nohup`) so connectivity cannot truncate runs.
 - `inference_us` includes per-call NCHW→NHWC conversion by the runtime; a
   layout-matched input path would change the number. Documented, not "fixed",
   to keep comparability with the recorded baseline.
