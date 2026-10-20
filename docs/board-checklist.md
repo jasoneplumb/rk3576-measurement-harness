@@ -7,7 +7,9 @@ Progress and evidence: see `docs/results-board-baseline.md` (2026-10-20).
 ## 1. Physical + OS bring-up
 
 - [x] RAM verified: MemTotal 6,065,600 kB (≈6 GB as advertised).
-- [ ] Silkscreen hw revision (expect 1.1) not yet visually confirmed.
+- [x] Silkscreen hw revision visually confirmed 2026-10-20: reads **1.12**
+      (board was advertised as 1.1 — recorded as-is; no functional
+      discrepancy observed).
 - [x] Vendor Debian 12 image running (kernel `6.1.84-13-rk2410-nocsf`).
 - [ ] Image filename + SHA256 not recorded (board was flashed before this
       checklist ran).
@@ -52,7 +54,7 @@ Progress and evidence: see `docs/results-board-baseline.md` (2026-10-20).
 - [x] Image identity recorded from `/etc/radxa_image_fingerprint` (rsdk
       `radxa-rk3576` bookworm KDE, 2026-01-13). Original `.img` SHA256
       unavailable — file not retained.
-- [ ] Visually confirm hw revision silkscreen (expect 1.1).
+- [x] hw revision silkscreen confirmed: 1.12 (advertised 1.1; see §1).
 - [x] Wi-Fi power-save off persisted via
       `/etc/NetworkManager/conf.d/wifi-powersave-off.conf`; idle system
       suspend disabled by operator.

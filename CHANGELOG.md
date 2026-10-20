@@ -14,7 +14,7 @@ All notable changes to this project are documented here. The format follows
 - Runtime-aligned board invocation (librknnrt 2.3.2): outputs bit-identical
   to all 2.3.0 runs; medians 1125.2–1129.2 µs, just below the 2.3.0
   envelope. Board image identity recorded (rsdk radxa-rk3576 bookworm KDE,
-  2026-01-13).
+  2026-01-13); hw-rev silkscreen visually confirmed as 1.12 (advertised 1.1).
 
 ## [0.3.0] - 2026-10-20
 
