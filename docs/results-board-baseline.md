@@ -9,6 +9,8 @@ per call), scheduling, and driver overhead. It is not pure NPU execution time.
 
 - Device-tree model: `Radxa ROCK 4D SPI`; compatible
   `radxa,rock-4d-spi radxa,rock-4d rockchip,rk3576`
+- Silkscreen hardware revision: **1.12** (visually confirmed 2026-10-20;
+  the board was advertised as rev 1.1)
 - Image identity (`/etc/radxa_image_fingerprint` + `/etc/rsdk/config.yaml`):
   rsdk-built `radxa-rk3576` bookworm **KDE edition**, build
   2026-01-13T08:22:11Z, arm64. The original `.img` SHA256 is unrecorded
