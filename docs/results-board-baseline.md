@@ -55,8 +55,13 @@ models, for this model and input.
 |---|---|---|---|
 | 1 | 1131.5 / 1138.7 / 1140.6 | 1235 | 9.1 µs |
 | 2 | 1139.2 / 1151.7 / 1160.2 | 1253 | 21.0 µs |
+| 3 (cold boot, 2026-10-20) | 1150.4 / 1149.8 / 1144.3 | — | 6.1 µs |
 
-Six-run median spread: 28.7 µs (~2.5%). Stage medians: preprocess ≈22 µs,
+Six-run median spread (invocations 1–2): 28.7 µs (~2.5%). The cold-boot
+invocation (fresh reboot, ~45 s settle, load average ≈0.15) landed inside
+that envelope with the same uniform max_abs_error (4.6194e-6 on all 600
+samples), so no cold-start effect on correctness or latency was observed at
+this model size. Stage medians: preprocess ≈22 µs,
 postprocess ≈41 µs (A53/A72-class CPU; compare 3/6.4 µs on the x86 host),
 total ≈1.2 ms per call.
 
@@ -78,7 +83,10 @@ semantics on different silicon.
 - Load averages (≈0.2–0.65 pre-run) show a quiet but not idle system; no
   thermal or frequency pinning was applied. Power, thermal, memory bandwidth,
   and pure NPU execution time remain **NOT measured**.
-- Cold-boot repeat (checklist item) still pending.
+- Cold-boot repeat completed 2026-10-20 (invocation 3 above). Note the board
+  copy's `git_dirty: true` in invocations 1–3 reflects untracked result
+  directories under the board tree's older `.gitignore`; the tracked code
+  files match release v0.2.0 (`836f429`) exactly.
 
 ## Verification
 
