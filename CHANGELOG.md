@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-10-20
+
+Board gates B1–B3 on the physical ROCK 4D.
+
 ### Added
 - Board baseline (gates B1–B3) on the physical ROCK 4D / RK3576:
   `docs/results-board-baseline.md`. 1200/1200 NPU samples within tolerance;
@@ -71,6 +75,7 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/releases/tag/v0.1.0
