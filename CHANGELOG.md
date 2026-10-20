@@ -16,8 +16,9 @@ All notable changes to this project are documented here. The format follows
   (vendor 6.1 kernels expose the NPU via DRM, not `/dev/rknpu*`).
 
 ### Changed
-- `git_dirty` provenance ignores untracked files — venvs and result
-  directories no longer mark the measured code tree dirty.
+- Board result directories and evidence captures are gitignored, so they no
+  longer mark the measured code tree dirty in `git_dirty` provenance
+  (untracked non-ignored files still count as dirty, deliberately).
 
 ## [0.2.0] - 2026-10-17
 
