@@ -9,6 +9,10 @@ per call), scheduling, and driver overhead. It is not pure NPU execution time.
 
 - Device-tree model: `Radxa ROCK 4D SPI`; compatible
   `radxa,rock-4d-spi radxa,rock-4d rockchip,rk3576`
+- Image identity (`/etc/radxa_image_fingerprint` + `/etc/rsdk/config.yaml`):
+  rsdk-built `radxa-rk3576` bookworm **KDE edition**, build
+  2026-01-13T08:22:11Z, arm64. The original `.img` SHA256 is unrecorded
+  (file not retained).
 - MemTotal 6,065,600 kB (consistent with advertised 6 GB); 4×Cortex-A72 +
   4×Cortex-A53 (RK3576 topology)
 - OS: Debian 12 bookworm (vendor image), kernel `6.1.84-13-rk2410-nocsf`,
@@ -51,19 +55,43 @@ models, for this model and input.
 
 ### Inference-call wall time (not NPU execution time)
 
-| Invocation | Run medians (µs) | p95 run0 (µs) | within-invocation spread |
-|---|---|---|---|
-| 1 | 1131.5 / 1138.7 / 1140.6 | 1235 | 9.1 µs |
-| 2 | 1139.2 / 1151.7 / 1160.2 | 1253 | 21.0 µs |
-| 3 (cold boot, 2026-10-20) | 1150.4 / 1149.8 / 1144.3 | — | 6.1 µs |
+| Invocation | librknnrt | Run medians (µs) | p95 run0 (µs) | within-invocation spread |
+|---|---|---|---|---|
+| 1 | 2.3.0 | 1131.5 / 1138.7 / 1140.6 | 1235 | 9.1 µs |
+| 2 | 2.3.0 | 1139.2 / 1151.7 / 1160.2 | 1253 | 21.0 µs |
+| 3 (cold boot) | 2.3.0 | 1150.4 / 1149.8 / 1144.3 | 1243 | 6.1 µs |
+| 4 | 2.3.0 | 1153.4 / 1156.9 / 1155.8 | 1294 | 3.5 µs |
+| 5 (runtime aligned) | 2.3.2 | 1125.2 / 1125.8 / 1129.2 | 1262 | 4.0 µs |
 
 Six-run median spread (invocations 1–2): 28.7 µs (~2.5%). The cold-boot
 invocation (fresh reboot, ~45 s settle, load average ≈0.15) landed inside
 that envelope with the same uniform max_abs_error (4.6194e-6 on all 600
 samples), so no cold-start effect on correctness or latency was observed at
-this model size. Stage medians: preprocess ≈22 µs,
-postprocess ≈41 µs (A53/A72-class CPU; compare 3/6.4 µs on the x86 host),
-total ≈1.2 ms per call.
+this model size.
+
+Stage medians: preprocess ≈22 µs, postprocess ≈41 µs (A53/A72-class CPU;
+compare 3/6.4 µs on the x86 host), total ≈1.2 ms per call.
+
+### Runtime alignment (2026-10-20)
+
+`/usr/lib/librknnrt.so` was upgraded 2.3.0 → 2.3.2 (the demo-bundled build;
+2.3.0 backed up as `librknnrt.so.2.3.0.bak`) to match the model's compiler
+version. Findings:
+
+- **RKNNLite hard-loads `/usr/lib/librknnrt.so` by absolute path and ignores
+  `LD_LIBRARY_PATH`** — an attempted non-invasive override silently ran on
+  2.3.0 (kept as invocation 4). This motivated the new `runtime_library`
+  summary field (loaded path + SHA256), because the pip package version
+  (2.3.2) does not identify the loaded runtime.
+- Outputs under 2.3.2 are bit-identical to all 2.3.0 invocations (same
+  uniform 4.6194e-6 deviation on all 600 samples).
+- 2.3.2 medians (1125.2–1129.2 µs) sit just below the twelve-run 2.3.0
+  envelope (1131.5–1160.2 µs), suggesting a small (~1–2%) call-overhead
+  reduction — suggestive, not conclusive, given the uncontrolled environment
+  and single aligned invocation.
+- Invocations 4–5 ran with a locally modified `benchmark.py` (the
+  `runtime_library` provenance addition, under review in the same change);
+  their summaries honestly record `git_dirty: true` at commit `7131a50`.
 
 Host-vs-board comparison stays qualitative: the ~60 µs host ORT figures and
 the ~1.14 ms board figures measure different runtimes with different wrapper
