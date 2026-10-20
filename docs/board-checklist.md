@@ -7,9 +7,10 @@ Progress and evidence: see `docs/results-board-baseline.md` (2026-10-20).
 ## 1. Physical + OS bring-up
 
 - [x] RAM verified: MemTotal 6,065,600 kB (≈6 GB as advertised).
-      Silkscreen hw revision not yet visually confirmed.
+- [ ] Silkscreen hw revision (expect 1.1) not yet visually confirmed.
 - [x] Vendor Debian 12 image running (kernel `6.1.84-13-rk2410-nocsf`).
-      Image filename + SHA256 not recorded (board arrived pre-flashed by user).
+- [ ] Image filename + SHA256 not recorded (board was flashed before this
+      checklist ran).
 - [x] Network up at 192.168.1.210; `apt-get update` succeeds.
 - [x] `device_probe.sh` run; evidence summarized in results doc. Note: no
       `/dev/rknpu*` on this kernel — NPU is a DRM device (probe updated).

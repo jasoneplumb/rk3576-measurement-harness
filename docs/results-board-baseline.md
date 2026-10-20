@@ -34,8 +34,10 @@ written). Demo bundles librknnrt 2.3.2.
   `327a5216…7489d3`, input `16f26429…357c44`, reference `d1543895…73ec7d`);
   code tree at release v0.2.0 (`836f429`).
 - Protocol: 30 warm-up + 200 measured × 3 runs × 2 independent invocations
-  = 1200 samples; tolerances atol=2e-3 / rtol=0.05 from the committed
-  justification.
+  = 1200 samples; tolerances atol=2e-3 / rtol=0.05 from the locally generated
+  justification (`artifacts/` is never committed; regenerate with
+  `make oracle` — the values are also embedded in each summary's
+  `tolerance_basis` and quoted in `docs/methodology.md`).
 
 ### Correctness — exact match with the host FP16 emulation
 
