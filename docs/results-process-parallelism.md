@@ -209,8 +209,11 @@ Each `run.json` records `git_commit` 2164a6b with `git_dirty=true`. The
 board copy is not a git checkout of this branch (stale HEAD; files synced by
 copy). Before the runs, `benchmark.py` and `multicontext_experiment.py` on
 the board were checked byte-identical (MD5) to `origin/main` 1dfe7f2.
-`process_parallel_experiment.py` on the board was byte-identical to the
-version committed with this document (MD5 `c9350483…`). run.json also carries
+`process_parallel_experiment.py` ran on the board at MD5 `c9350483…`. The
+committed version differs only in one pre-run check: it now aborts when the
+binary's build-provenance file is missing, where the measured version
+recorded `null`. No measured run took that path; all four vendor `run.json`
+files carry build provenance matching binary SHA256 `abdf4ced…`. run.json also carries
 the loaded librknnrt path + SHA256, model/input/reference hashes, binary
 SHA256 + build provenance (vendor engine), host identity, resolved
 packages, load averages, arm order per repeat, seed, per-process PIDs/return

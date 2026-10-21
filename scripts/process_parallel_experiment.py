@@ -454,11 +454,14 @@ def main():
 
     binary = None
     if a.engine == 'vendor':
+        # the experiment's premise is the UNMODIFIED vendor binary: an
+        # unverifiable binary aborts, like every other provenance failure
         bp = Path(a.binary_provenance)
+        if not bp.exists():
+            raise SystemExit(f'FAIL: no build provenance at {bp}; build with make rknn-benchmark')
         binary = {'path': a.binary, 'sha256': benchmark.sha(a.binary),
-                  'build_provenance': json.loads(bp.read_text()) if bp.exists() else None}
-        if binary['build_provenance'] and \
-                binary['build_provenance']['binary_sha256'] != binary['sha256']:
+                  'build_provenance': json.loads(bp.read_text())}
+        if binary['build_provenance']['binary_sha256'] != binary['sha256']:
             raise SystemExit('FAIL: binary does not match its build provenance')
     out.mkdir(parents=True, exist_ok=True)
     config = {'engine': a.engine, 'arms': list(ARMS), 'arm_masks': ARMS,
