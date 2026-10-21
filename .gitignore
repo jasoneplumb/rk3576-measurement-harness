@@ -46,3 +46,5 @@ results_process*
 
 # Local operator helper, not part of the harness
 ssh-radxa.sh
+results_kws*
+results_board_kws*

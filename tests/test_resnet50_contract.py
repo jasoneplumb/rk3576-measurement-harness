@@ -7,7 +7,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 import numpy as np
 
-from prepare_resnet50 import MAX_FRACTION_OF_PEAK, choose_atol, justify, normalize
+from prepare_resnet50 import normalize
+from simulator_tolerance import MAX_FRACTION_OF_PEAK, choose_atol, justify
 from probe_output import class_agreement, topk
 
 

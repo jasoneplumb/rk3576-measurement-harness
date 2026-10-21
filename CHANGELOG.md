@@ -6,6 +6,41 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Wake-word direction (#3) scoped in `docs/design-wake-word-slice.md`: the
+  first vertical slice, a correctness contract, out-of-scope issue stubs
+  (live audio, streaming, energy, duty cycling, second target,
+  OpenTelemetry), all three energy boundaries marked NOT measured, and a
+  staged roadmap with one decisive measurement per stage.
+- MLPerf Tiny keyword-spotting slice (Stage 0): `make kws-build` (pinned
+  TF 2.15.1 + tf2onnx 1.16.1 image, `Dockerfile.kws`) and `make kws`.
+  These fetch the SHA256-pinned mlcommons/tiny v1.1 DS-CNN SavedModel and
+  the reference submission's int8 MFCC sample. The ONNX export is
+  byte-reproducible after renaming tf2onnx's run-varying generated names;
+  ORT matches TensorFlow at 1.5e-10. The stored
+  input, ORT reference, and simulator-scaled tolerance (atol=3e-4, rtol=0)
+  are produced, and the model is converted unquantized for rk3576
+  (`scripts/prepare_kws.py`). `make kws-host` runs the ORT host gate.
+- `benchmark.py --tolerance-basis`: embeds a per-workload justification
+  and refuses an rknn run whose enforced atol/rtol differ from it.
+- `scripts/simulator_tolerance.py`: the simulator-scaled tolerance contract,
+  now shared by the ResNet50 and KWS workloads.
+
+### Findings
+- Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
+  are int8 (dynamic-range quantization), so the SavedModel is the
+  reference.
+- Board KWS baseline (`docs/results-kws-baseline.md`):
+  - Inference-call run medians: 1304.5–1357.5 µs over two invocations.
+    A superseded same-day pair gave 1142–1281 µs, so variation between
+    invocations exceeds variation within one.
+  - The pre-registered correctness contract **failed** in all 1200
+    samples, at a deterministic max_abs_error of 4.37e-4 vs atol 3e-4.
+    The NPU's fp16 softmax floors tiny probabilities at 2⁻¹⁴ and returns
+    the peak one fp16 step below 1.0.
+  - Top-1 matched in every call. The tolerance was not widened; Stage 1
+    redesigns the contract.
+
 ## [0.5.0] - 2026-10-21
 
 Multi-core NPU concurrency characterized: the RK3576's two NPU cores run

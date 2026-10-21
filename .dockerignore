@@ -1,3 +1,4 @@
-# Only requirements.txt is needed in the build context.
+# Only the requirements files are needed in the build context.
 *
 !requirements.txt
+!requirements-kws.txt

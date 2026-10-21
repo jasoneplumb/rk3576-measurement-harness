@@ -1,0 +1,189 @@
+# Design: wake-word / keyword-spotting first vertical slice (issue #3)
+
+Issue #3 proposes a portable experimental platform for low-power audio
+inference: streaming wake-word pipelines, CPU/DSP/NPU comparisons, three
+energy boundaries, duty cycling, and a second MCU target. That is a research
+direction, not a PR. This document cuts it down to its **first vertical
+slice** and keeps everything else on a staged roadmap. Each stage has one
+decisive measurement.
+
+The slice reuses this repository's existing discipline unchanged: pinned
+containers, a stored deterministic input, an fp32 reference, a tolerance that
+is justified and fixed before any board call, `scripts/benchmark.py` timing
+with raw JSONL evidence, stdlib recomputation, and explicit `NOT measured`
+entries.
+
+## Mapping the proposal onto this repository
+
+| Proposal element | This slice | Where it goes later |
+|---|---|---|
+| Streaming wake-word workload | **Model-only** keyword spotting: one stored feature tensor, synchronous calls | Stages 3–4 |
+| Standardized workload | MLPerf Tiny KWS reference model (DS-CNN, Speech Commands v2), pinned by commit + SHA256 | — |
+| Fixed corpus (positives, negatives, silence, noise) | One upstream sample; no corpus | Stage 2 (fixed corpus), Stage 4 (concatenated stream) |
+| Detection accuracy / misses / false activations | Not measured; one top-1 label only | Stages 2 and 4 |
+| End-to-end and per-stage latency | `benchmark.py` stages (copy, inference call, argmax), host-observed | Stage 3 adds the feature-extraction stage |
+| CPU/NPU activity, memory | NOT measured (compiler-reported memory only) | Stage 3 |
+| Energy (3 boundaries) | **All three NOT measured** | Stage 5 |
+| Duty cycling, power states | Out of scope | Stage 6 |
+| Second low-power target | Out of scope | Stage 7 |
+| Structured results, trace IDs | Existing summary schema 1.2 (trace/span IDs already present) | Stage 8 (OpenTelemetry export) |
+
+## The slice
+
+**Workload:** the MLPerf Tiny keyword-spotting reference model, run as a
+deterministic, non-streaming inference through the existing pathway: stored
+input → ONNX → ORT host reference → RKNN conversion → board benchmark. This
+is the same pathway `scripts/prepare_resnet50.py` set up for ResNet50.
+
+### Model and dataset identity
+
+| Item | Pin |
+|---|---|
+| Benchmark | mlcommons/tiny, tag **v1.1**, commit `360bf095d4620057cbda8c73a507b2a61341c669`. The trained models have been unchanged since `bceb91c` (2021-12-13). |
+| Model | DS-CNN, `benchmark/training/keyword_spotting/trained_models/kws_ref_model/` (floating-point TensorFlow SavedModel; upstream reports ~92% top-1 on the Speech Commands v2 test set) |
+| `saved_model.pb` | 819,446 B, SHA256 `80665dd19eeb03d1152fdc098b5635261731b23478d09f6ff2166da799f98138` |
+| `variables.data-00000-of-00001` | 321,307 B, SHA256 `5ebfddd34e85a2d35e87e27a8a803353534019bb460907b16db5fa72d757e8c5` |
+| `variables.index` | 9,326 B, SHA256 `3f21dd9ea6736e20e70c5ed2f40ed9d8a7d12b98316ac0e4ab8f4eb7e303d738` |
+| `kws_ref_model.tflite` (int8) | 53,936 B, SHA256 `aeea436800704fce17b17292e4412630ad856e9d777c044c64ef748a880bd0ae`; MD5 matches upstream's `kws_ref_model.md5`. Used only for the input's quantization parameters and an upstream top-1 cross-check. |
+| Input sample | `benchmark/reference_submissions/keyword_spotting/kws/kws_input_data.cc`, 2,449 B, SHA256 `86677d920aaeef0f48c472305d3fe0bad7466d69780f0978fa40fc7cbb06f676` |
+| Dataset | Google Speech Commands v2, as defined by MLPerf Tiny (12 classes: down, go, left, no, off, on, right, stop, up, yes, silence, unknown; MFCC 49 frames × 10 coefficients, 30 ms window / 20 ms stride, 40 mel bins over 20–4000 Hz). The slice does not fetch the dataset. |
+
+All five files are fetched from `raw.githubusercontent.com` at the pinned
+commit by `make kws`. `scripts/prepare_kws.py` refuses any file whose SHA256
+differs from the pin. No fallback source was needed: nothing was behind an
+auth wall or a dead link.
+
+### Why the SavedModel, not `kws_ref_model_float32.tflite`
+
+Upstream also ships `kws_ref_model_float32.tflite` (43,392 B, SHA256
+`e5004c6f1012246e33fa068d8488325538e0444073cd361f5a7edb40c73f12d2`). **Despite
+its name, it is not an fp32 model.** All five standard-conv weight tensors are
+stored as int8 with per-tensor scales (dynamic-range quantization). TFLite's
+hybrid kernels also quantize activations at run time. The first attempt used
+this file: tf2onnx turned the int8 weights into `DequantizeLinear` + fp32
+Conv, and ONNX Runtime disagreed with TFLite by 1.26e-5. On the low-probability
+classes that is a factor of ~2 in probability, so the two runtimes were
+computing different functions; this was not rounding. The SavedModel holds
+the true fp32 weights. ORT on its ONNX export agrees with TensorFlow to
+1.5e-10 (see below). We record the finding here and do not use the file.
+
+### Input choice: upstream sample, not a dataset clip or synthetic tensor
+
+The stored input is the reference submission's single `g_kws_inputs[0]`, an
+int8 MFCC tensor, dequantized with the int8 model's input parameters
+(scale 0.5847029, zero point 83). The result is stored as an NCHW float32
+tensor `(1, 1, 49, 10)`.
+
+- **Not a Speech Commands clip:** the dataset is distributed as a single
+  2.3 GB tarball, so extracting one clip means downloading all of it.
+  Turning that clip into features would also require replicating
+  `get_dataset.py`'s TensorFlow MFCC pipeline exactly. That pipeline is a
+  separate correctness surface, deferred to Stage 3.
+- **Not synthetic:** a seeded random tensor is outside the feature
+  distribution the model was trained on, so it would yield an arbitrary
+  class and a meaningless top-1 check. The upstream sample is real feature
+  data, already in the model's exact feature space and pinned by commit.
+- **What is not known:** upstream does not document which clip the sample
+  came from or its ground-truth label. Both the upstream int8 model (output
+  saturated at 127) and the fp32 SavedModel classify it as **"on"**. No
+  accuracy claim follows from one sample.
+
+### Pathway and containers
+
+```
+make kws-build     rkbase-kws      (Dockerfile.kws: TF 2.15.1, tf2onnx 1.16.1, protobuf 3.20.3)
+make kws           curl pinned sources -> artifacts/kws_src/
+                   rkbase-kws      prepare_kws.py --stage export     -> kws_input.npy, kws_tf_output.npy,
+                                                                        kws_ref_model.onnx, kws_export.json
+                   rkbase-convert  prepare_kws.py --stage reference  -> kws_reference.npy,
+                                                                        kws_tolerance_justification.json
+                   rkbase-convert  convert_rknn.py (unchanged)       -> kws_rk3576.rknn
+make kws-host      rkbase          benchmark.py --backend ort         -> results_kws_host/
+board              benchmark.py --backend rknn --tolerance-basis artifacts/kws_tolerance_justification.json
+```
+
+A separate export image is needed because tf2onnx 1.16.1 pins protobuf 3.20,
+which conflicts with the 4.25.4 pin in `requirements.txt`. The ONNX export
+uses opset 13, a static batch of 1, and `--inputs-as-nchw`. tf2onnx numbers
+its generated names from a counter that varies between runs, even with
+`PYTHONHASHSEED` fixed. `canonical_names()` therefore renumbers those names
+in graph order; values and topology are untouched. After that, the ONNX file,
+input, TensorFlow output, reference, and justification regenerate
+byte-identically (verified by two full rebuilds). The RKNN export does not
+(see `docs/results-multicontext-resnet50.md`).
+
+### Correctness contract
+
+The fp16-emulation NumPy oracle (`reference_oracle.py`) is specific to the
+small CNN, so this slice follows the ResNet50 precedent
+(`scripts/simulator_tolerance.py`, now shared by both workloads):
+
+| Element | Rule |
+|---|---|
+| Reference | ONNX Runtime 1.19.2 CPU, single-threaded, fp32 (`benchmark.OrtBackend`) |
+| Conversion fidelity | ORT on the ONNX vs **TensorFlow on the SavedModel**: two independent fp32 implementations must agree within the ORT host tolerance (atol = rtol = 1e-5) and on top-1. This justifies `ort_atol`/`ort_rtol`. |
+| RKNN tolerance scale | rk3576 simulator with the same build config as `convert_rknn.py`; atol = 4× its max deviation, rounded up to one significant figure; rtol = 0; atol ≤ 25% of peak \|reference\| |
+| Semantic check | simulator and board top-1 must match the reference |
+| Always enforced | finite outputs, matching element count |
+
+The tolerance (atol = 3e-4, rtol = 0) was fixed by `make kws` **before** any
+board call. `benchmark.py --tolerance-basis` embeds the justification in
+the summary and refuses an rknn run whose enforced atol/rtol differ from it.
+
+**Known weakness, visible before the board run:** the model ends in softmax
+and this input saturates it (peak 0.99995). Nine of the twelve outputs are
+below 1e-6, far under any fp16-scale atol. In practice the numeric check
+constrains only the peak and the two runner-up classes. The board run then
+exposed a sharper problem with the output itself. The contract design is
+revisited in Stage 1, never by widening this tolerance.
+
+## Out of scope for this slice (issue stubs to file later)
+
+Each item is a separate issue when its stage starts. None is started here.
+
+1. **feat(audio): live audio acquisition from a microphone on the ROCK 4D.**
+   ALSA capture, device/rate/format provenance, capture timestamp domain.
+2. **feat(audio): streaming ring-buffer pipeline with sliding-window
+   inference.** Window/hop configuration, detection post-processing
+   (smoothing, threshold, refractory period), per-stage timestamps.
+3. **feat(power): energy measurement backend.** Instrumentation choice per
+   boundary (see below), sampling rate, synchronization with request
+   timestamps.
+4. **feat(power): duty cycling and power-state transitions.** Idle-state
+   residency and wake-up latency.
+5. **feat(target): second low-power target (MCU or dedicated audio
+   processor).** Portability of the experiment specification and an
+   energy comparison.
+6. **feat(obs): OpenTelemetry export of traces/metrics.** The summary
+   already carries `trace_id`/`span_id`. This item is the export path and
+   the collector.
+
+### Energy measurement boundaries: all NOT measured
+
+| Boundary (issue #3) | Status in this slice | What it would need |
+|---|---|---|
+| 1. Inference energy (model execution only) | **NOT measured** | NPU-rail current sensing synchronized to device-side execution timestamps. Neither is available: no rail sensing, and no device timestamps (G0). |
+| 2. Subsystem energy (acquisition, preprocessing, memory, inference) | **NOT measured** | Per-rail sensing of the SoC, DDR, and audio codec; acquisition is out of scope anyway |
+| 3. Whole-device energy | **NOT measured** | An inline USB-C/DC power meter on the board supply, logged against the run's wall-clock window |
+
+No energy figure, estimate, or proxy is reported anywhere in this slice.
+
+## Roadmap toward the streaming pipeline
+
+| Stage | Scope | Decisive measurement |
+|---|---|---|
+| **0 (this PR)** | Model-only DS-CNN through the existing pathway, one stored input | Board inference-call wall-time distribution (3 runs + 1 repeat invocation) and the output checked against the contract fixed beforehand |
+| 1 | Correctness contract that fits the NPU's fp16 output (from the Stage 0 finding): logits-level comparison (softmax removed or evaluated host-side) and/or an analytically derived fp16 floor, **fixed before its board run** | Board output within the new contract on the stored input; documented fp16 behavior of the output stage (min-normal floor, near-1.0 resolution) |
+| 2 | Fixed corpus: MLPerf Tiny's `kws01` test-file list (Speech Commands v2 test split), features generated once, SHA256-pinned; fp32 and i8 RKNN variants | Top-1 accuracy, host fp32 vs board, on the identical corpus, with a binomial confidence interval; per-class confusion |
+| 3 | On-board feature extraction (MFCC from pinned WAV clips) as a timed stage | Per-stage latency split (feature extraction vs inference call); features equivalent to the TensorFlow pipeline within a justified tolerance |
+| 4 | Deterministic-playback streaming pipeline: file-fed ring buffer, sliding window, detection logic; corpus concatenated from positives, negatives, silence, and noise | Detection latency distribution (event onset → decision, one defined timestamp domain), missed detections, false activations per hour |
+| 4b | Live microphone acquisition replacing playback (stub 1) | Acquisition-to-decision latency, and the difference from Stage 4 on a played-back reference signal |
+| 5 | Energy instrumentation, boundary 3 first (stub 3) | Whole-device energy per hour of continuous listening and per inference window, labeled with its boundary; boundaries 1–2 stay NOT measured until hardware supports them |
+| 6 | Duty cycling / power states (stub 4) | Energy and detection-latency trade-off across duty-cycle settings |
+| 7 | Second low-power target (stub 5) | The same experiment specification run unchanged on both targets; accuracy, latency, and energy per boundary compared |
+| 8 | OpenTelemetry export (stub 6) | Traces reconstruct per-request stage timelines that match the JSONL evidence exactly |
+
+Stages 1–3 stay inside the current harness shape: a stored input, synchronous
+calls, `benchmark.py`. Stage 4 is the first that needs a new runtime
+component, the streaming loop. Stage 4 also starts the proposal's primary
+unit of experimentation, the complete pipeline.

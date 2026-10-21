@@ -138,27 +138,40 @@ class RknnBackend:
     def close(self): self.rt.release()
 
 
-def load_tolerance_basis(backend, path='artifacts/tolerance_justification.json'):
+def load_tolerance_basis(backend, path='artifacts/tolerance_justification.json',
+                         atol=None, rtol=None):
     """The justification embedded in a summary must describe the tolerance the
     harness currently enforces. A stale file (defaults changed, oracle not
     rerun) is flagged, and on the rknn path — whose tolerance claim rests on
-    it — the run fails loudly instead of embedding stale evidence."""
+    it — the run fails loudly instead of embedding stale evidence.
+
+    Two formats: the small-CNN oracle's (rknn_default_atol/rtol, checked
+    against the harness defaults) and per-workload justifications from
+    prepare_resnet50.py/prepare_kws.py (atol/rtol for rknn, optional
+    ort_atol/ort_rtol for ort), checked against the enforced atol/rtol."""
     p=Path(path)
     if not p.exists():
         return ('heuristic defaults; run scripts/reference_oracle.py to generate '
                 'artifacts/tolerance_justification.json')
     basis=json.loads(p.read_text())
-    if (basis.get('rknn_default_atol')==RKNN_DEFAULT_ATOL
+    if 'atol' in basis:
+        prefix='' if backend=='rknn' else 'ort_'
+        recorded=(basis.get(f'{prefix}atol'),basis.get(f'{prefix}rtol'))
+        if recorded==(atol,rtol):
+            return basis
+        msg=(f'{path} justifies {prefix}atol/{prefix}rtol={recorded[0]}/{recorded[1]} '
+             f'but this run enforces {atol}/{rtol}')
+    elif (basis.get('rknn_default_atol')==RKNN_DEFAULT_ATOL
             and basis.get('rknn_default_rtol')==RKNN_DEFAULT_RTOL):
         return basis
+    else:
+        msg=(f"{path} records atol={basis.get('rknn_default_atol')}/"
+             f"rtol={basis.get('rknn_default_rtol')} but the harness enforces "
+             f'{RKNN_DEFAULT_ATOL}/{RKNN_DEFAULT_RTOL}; rerun scripts/reference_oracle.py')
     if backend=='rknn':
-        raise SystemExit(
-            f"FAIL: {path} records atol={basis.get('rknn_default_atol')}/"
-            f"rtol={basis.get('rknn_default_rtol')} but the harness enforces "
-            f'{RKNN_DEFAULT_ATOL}/{RKNN_DEFAULT_RTOL}; rerun scripts/reference_oracle.py')
+        raise SystemExit(f'FAIL: {msg}')
     return {'stale':True,
-            'note':'justification does not match current harness defaults; '
-                   'rerun scripts/reference_oracle.py',
+            'note':f'justification does not match the enforced tolerance: {msg}',
             'recorded':basis}
 
 
@@ -236,6 +249,8 @@ def main():
     p.add_argument('--repeats',type=int,default=3)
     p.add_argument('--atol',type=float,default=None)
     p.add_argument('--rtol',type=float,default=None)
+    p.add_argument('--tolerance-basis',default='artifacts/tolerance_justification.json',
+                   help='justification embedded in the summary; must match the enforced atol/rtol')
     p.add_argument('--core-mask',choices=list(RknnBackend.CORE_MASKS),default='0',
                    help='rknn NPU core mask (requested; the runtime may substitute silently)')
     a=p.parse_args()
@@ -248,7 +263,7 @@ def main():
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
     x=np.load(a.input,allow_pickle=False).astype(np.float32)
     expected=np.load(a.reference,allow_pickle=False)
-    tolerance_basis=load_tolerance_basis(a.backend)
+    tolerance_basis=load_tolerance_basis(a.backend,a.tolerance_basis,a.atol,a.rtol)
     backend=OrtBackend(a.model) if a.backend=='ort' else RknnBackend(a.model,a.core_mask)
     trace=uuid.uuid4().hex
     load_pre=loadavg()

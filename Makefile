@@ -3,16 +3,23 @@
 
 IMAGE        := rkbase:latest
 IMAGE_RKNN   := rkbase-convert:latest
+IMAGE_KWS    := rkbase-kws:latest
 PLATFORM     := linux/amd64
 # rknn_model_zoo examples/resnet sources (SHA256-pinned in scripts/prepare_resnet50.py)
 RN50_ONNX_URL  := https://ftrg.zbox.filez.com/v2/delivery/data/95f00b0fc900458ba134f8b180b3f7a1/examples/ResNet/resnet50-v2-7.onnx
 RN50_IMAGE_URL := https://raw.githubusercontent.com/airockchip/rknn_model_zoo/837db8e992815ff8647eadb709f07067f4bc3a71/examples/resnet/model/dog_224x224.jpg
+# mlcommons/tiny v1.1 KWS sources (SHA256-pinned in scripts/prepare_kws.py)
+KWS_BASE     := https://raw.githubusercontent.com/mlcommons/tiny/360bf095d4620057cbda8c73a507b2a61341c669/benchmark
+KWS_MODELS   := training/keyword_spotting/trained_models
+KWS_SOURCES  := kws_ref_model/saved_model.pb kws_ref_model/variables/variables.data-00000-of-00001 \
+                kws_ref_model/variables/variables.index kws_ref_model.tflite
+KWS_INPUT_CC := reference_submissions/keyword_spotting/kws/kws_input_data.cc
 DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE=$(1) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 rknn-benchmark clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host rknn-benchmark clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -60,8 +67,32 @@ resnet50: ## Issue #17 workload: fetch pinned zoo ResNet50 + image, reference/to
 		> conversion_logs/convert_resnet50.log 2>&1 || { tail -n 30 conversion_logs/convert_resnet50.log; exit 1; }
 	tail -n 6 conversion_logs/convert_resnet50.log
 
+kws-build: ## Build the KWS export image (TensorFlow + tf2onnx; issue #3)
+	docker build --platform $(PLATFORM) -t $(IMAGE_KWS) -f Dockerfile.kws .
+
+kws: ## Issue #3 slice: pinned MLPerf Tiny DS-CNN -> ONNX, input/reference/tolerance, RKNN
+	mkdir -p artifacts/kws_src/kws_ref_model/variables conversion_logs
+	for f in $(KWS_SOURCES); do \
+		test -f artifacts/kws_src/$$f || curl -fsSL -o artifacts/kws_src/$$f $(KWS_BASE)/$(KWS_MODELS)/$$f || exit 1; \
+	done
+	test -f artifacts/kws_src/kws_input_data.cc || curl -fsSL -o artifacts/kws_src/kws_input_data.cc $(KWS_BASE)/$(KWS_INPUT_CC)
+	$(call DOCKER_RUN,$(IMAGE_KWS)) python3 scripts/prepare_kws.py --stage export \
+		> conversion_logs/prepare_kws_export.log 2>&1 || { tail -n 30 conversion_logs/prepare_kws_export.log; exit 1; }
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/prepare_kws.py --stage reference \
+		> conversion_logs/prepare_kws_reference.log 2>&1 || { tail -n 30 conversion_logs/prepare_kws_reference.log; exit 1; }
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/convert_rknn.py \
+		--model artifacts/kws_ref_model.onnx --output artifacts/kws_rk3576.rknn \
+		> conversion_logs/convert_kws.log 2>&1 || { tail -n 30 conversion_logs/convert_kws.log; exit 1; }
+	tail -n 6 conversion_logs/convert_kws.log
+
+kws-host: ## Issue #3 host gate: ORT on the KWS ONNX vs stored reference -> results_kws_host/
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/benchmark.py --backend ort \
+		--model artifacts/kws_ref_model.onnx --input artifacts/kws_input.npy \
+		--reference artifacts/kws_reference.npy \
+		--tolerance-basis artifacts/kws_tolerance_justification.json --out results_kws_host
+
 rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2) for the board -> artifacts/
 	./scripts/build_rknn_benchmark.sh
 
 clean:
-	rm -rf artifacts results results_repeat conversion_logs
+	rm -rf artifacts results results_repeat results_kws_host conversion_logs
