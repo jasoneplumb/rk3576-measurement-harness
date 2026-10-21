@@ -12,7 +12,8 @@ host-observed; none are device-side evidence.
 - `scripts/multicontext_experiment.py`: 5 arms × 3 repeats in randomized
   order (seed 20261020), 30 warm-up + 200 measured requests per context per
   arm execution, one RKNNLite context per worker thread, barrier-released.
-  3000 validated requests total, zero failures (atol=2e-3 as justified).
+  7 context-streams per repeat × 200 × 3 repeats = 4200 validated requests,
+  zero failures (atol=2e-3 as justified).
 - Outputs `run.json` / `requests.jsonl` / `analysis.json`;
   `--reanalyze` reproduces the analysis from raw requests.
 
