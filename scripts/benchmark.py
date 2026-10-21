@@ -97,7 +97,12 @@ class OrtBackend:
 
 
 class RknnBackend:
-    def __init__(self,path):
+    # RK3576 has two NPU cores (G0-verified 2026-10-20). The runtime silently
+    # substitutes unsupported masks (e.g. NPU_CORE_2 -> NPU_CORE_0) with only a
+    # log warning and ret=0, and exposes no API to query the accepted mask —
+    # so we record the REQUESTED mask and never claim an accepted one.
+    CORE_MASKS=('auto','0','1','0_1')
+    def __init__(self,path,core_mask='0'):
         from rknnlite.api import RKNNLite
         self.runtime='rknn-toolkit-lite2'
         try:
@@ -105,10 +110,14 @@ class RknnBackend:
             self.runtime_version=version('rknn-toolkit-lite2')
         except Exception:
             self.runtime_version=None
+        if core_mask not in self.CORE_MASKS:
+            raise ValueError(f'core_mask must be one of {self.CORE_MASKS}')
+        self.core_mask_requested=core_mask
+        mask=getattr(RKNNLite,'NPU_CORE_AUTO' if core_mask=='auto' else f'NPU_CORE_{core_mask.upper()}')
         self.rt=RKNNLite()
         ret=self.rt.load_rknn(path)
         if ret!=0: raise RuntimeError(f'RKNN load_rknn: {ret}')
-        ret=self.rt.init_runtime(core_mask=RKNNLite.NPU_CORE_0)
+        ret=self.rt.init_runtime(core_mask=mask)
         if ret!=0: raise RuntimeError(f'RKNN init_runtime: {ret}; verify driver/runtime')
         # The pip package version does not identify the loaded librknnrt (RKNNLite
         # hard-loads /usr/lib/librknnrt.so); record the actually mapped library.
@@ -226,6 +235,8 @@ def main():
     p.add_argument('--repeats',type=int,default=3)
     p.add_argument('--atol',type=float,default=None)
     p.add_argument('--rtol',type=float,default=None)
+    p.add_argument('--core-mask',choices=list(RknnBackend.CORE_MASKS),default='0',
+                   help='rknn NPU core mask (requested; the runtime may substitute silently)')
     a=p.parse_args()
     if min(a.warmup,a.iterations,a.repeats)<0 or a.iterations==0 or a.repeats==0:
         p.error('iterations/repeats must be positive; warmup must not be negative')
@@ -237,7 +248,7 @@ def main():
     x=np.load(a.input,allow_pickle=False).astype(np.float32)
     expected=np.load(a.reference,allow_pickle=False)
     tolerance_basis=load_tolerance_basis(a.backend)
-    backend=OrtBackend(a.model) if a.backend=='ort' else RknnBackend(a.model)
+    backend=OrtBackend(a.model) if a.backend=='ort' else RknnBackend(a.model,a.core_mask)
     trace=uuid.uuid4().hex
     load_pre=loadavg()
     try:
@@ -251,6 +262,8 @@ def main():
               'backend':a.backend,'runtime':backend.runtime,
               'runtime_version':backend.runtime_version,
               'runtime_library':getattr(backend,'runtime_library',None),
+              'npu_core_mask_requested':getattr(backend,'core_mask_requested',None),
+              'npu_core_mask_accepted':None,  # not exposed by RKNNLite; silent substitution possible (see run log)
               'numpy_version':np.__version__,
               **git_provenance(),
               'container_image':os.environ.get('CONTAINER_IMAGE'),
