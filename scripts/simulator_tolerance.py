@@ -16,6 +16,7 @@ The simulator is a scale, not a bound: the board may exceed it, which is a
 finding, never a reason to widen the tolerance silently.
 """
 import math
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -57,19 +58,28 @@ def justify(sim, ref, floor=None):
     return basis
 
 
-def simulate_rk3576(onnx_path, x):
-    """One rk3576 simulator inference, built exactly as convert_rknn.py builds
-    (unquantized; the compiler still lowers to fp16). Needs rknn-toolkit2."""
+@contextmanager
+def rk3576_simulator(onnx_path, dataset=None):
+    """An rk3576 simulator session built exactly as convert_rknn.py builds:
+    unquantized (the compiler still lowers to fp16), or int8-quantized with
+    the calibration `dataset` list file. Yields infer(x) -> first output.
+    Needs rknn-toolkit2."""
     from rknn.api import RKNN
     r = RKNN(verbose=False)
     try:
         for name, fn in [('config', lambda: r.config(target_platform='rk3576')),
                          ('load_onnx', lambda: r.load_onnx(model=onnx_path)),
-                         ('build', lambda: r.build(do_quantization=False)),
+                         ('build', lambda: r.build(do_quantization=dataset is not None, dataset=dataset)),
                          ('init_runtime', lambda: r.init_runtime())]:  # no target -> simulator
             ret = fn()
             if ret != 0:
                 raise RuntimeError(f'{name} failed: {ret}')
-        return r.inference(inputs=[x], data_format=['nchw'])[0]
+        yield lambda x: r.inference(inputs=[x], data_format=['nchw'])[0]
     finally:
         r.release()
+
+
+def simulate_rk3576(onnx_path, x):
+    """One unquantized rk3576 simulator inference."""
+    with rk3576_simulator(onnx_path) as infer:
+        return infer(x)

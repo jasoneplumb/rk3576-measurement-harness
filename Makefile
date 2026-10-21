@@ -14,12 +14,16 @@ KWS_MODELS   := training/keyword_spotting/trained_models
 KWS_SOURCES  := kws_ref_model/saved_model.pb kws_ref_model/variables/variables.data-00000-of-00001 \
                 kws_ref_model/variables/variables.index kws_ref_model.tflite
 KWS_INPUT_CC := reference_submissions/keyword_spotting/kws/kws_input_data.cc
+KWS01_LABELS := evaluation/datasets/kws01/y_labels.csv
+# eembc/energyrunner: upstream's int8 kws01 bins (cross-check; pinned digest in scripts/kws_corpus.py)
+EEMBC_KWS01  := https://raw.githubusercontent.com/eembc/energyrunner/cf7c2f2634608a7c0ea7458ab7cb3379f2863424/datasets/kws01
+KWS_STAGE2_BOARD := results_board_kws_stage2
 DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE=$(1) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host rknn-benchmark clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze rknn-benchmark clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -105,8 +109,40 @@ kws-logits-host: ## Issue #3 Stage 1 host gate: ORT logits vs stored reference l
 		--reference artifacts/kws_reference_logits.npy \
 		--tolerance-basis artifacts/kws_logits_tolerance_justification.json --out results_kws_logits_host
 
+kws-corpus: ## Issue #3 Stage 2 (after make kws): TFDS-pinned Speech Commands v2 -> kws01 features + int8 calibration set
+	mkdir -p artifacts/kws_src artifacts/kws01_eembc conversion_logs
+	test -f artifacts/kws_src/kws01_y_labels.csv || curl -fsSL -o artifacts/kws_src/kws01_y_labels.csv $(KWS_BASE)/$(KWS01_LABELS)
+	cut -d, -f1 artifacts/kws_src/kws01_y_labels.csv | while read f; do test -f artifacts/kws01_eembc/$$f || echo $$f; done \
+		| xargs -P 8 -I{} curl -fsSL -o artifacts/kws01_eembc/{} $(EEMBC_KWS01)/{}
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/kws_corpus.py --stage fetch
+	$(call DOCKER_RUN,$(IMAGE_KWS)) python3 scripts/kws_corpus.py --stage features \
+		> conversion_logs/kws_corpus.log 2>&1 || { tail -n 30 conversion_logs/kws_corpus.log; exit 1; }
+	tail -n 2 conversion_logs/kws_corpus.log
+
+kws-i8: ## Issue #3 Stage 2 (after kws-logits, kws-corpus): int8 RKNN of the logits model, train-split calibration
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/convert_rknn.py \
+		--model artifacts/kws_ref_model_logits.onnx --output artifacts/kws_logits_i8_rk3576.rknn \
+		--dataset artifacts/kws_corpus/calibration_dataset.txt \
+		> conversion_logs/convert_kws_logits_i8.log 2>&1 || { tail -n 30 conversion_logs/convert_kws_logits_i8.log; exit 1; }
+	tail -n 7 conversion_logs/convert_kws_logits_i8.log
+
+kws-corpus-host: ## Issue #3 Stage 2: ORT fp32 over the corpus -> per-clip references + results_kws_stage2_host_*/
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/corpus_eval.py --mode host
+
+kws-corpus-contract: ## Issue #3 Stage 2 (after kws-i8, kws-corpus-host): simulator per-clip contract -> artifacts/kws_stage2_contract.json
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/corpus_eval.py --mode contract \
+		> conversion_logs/kws_stage2_contract.log 2>&1 || { tail -n 30 conversion_logs/kws_stage2_contract.log; exit 1; }
+	grep -A3 '"atol_summary"' conversion_logs/kws_stage2_contract.log
+
+kws-corpus-analyze: ## Issue #3 Stage 2: statistics from pulled board runs -> results_kws_stage2_analysis.json
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/corpus_eval.py --mode analyze \
+		--fp16 $(KWS_STAGE2_BOARD)_fp16 $(KWS_STAGE2_BOARD)_fp16_repeat \
+		--i8 $(KWS_STAGE2_BOARD)_i8 $(KWS_STAGE2_BOARD)_i8_repeat \
+		--softmax $(KWS_STAGE2_BOARD)_softmax $(KWS_STAGE2_BOARD)_softmax_repeat \
+		--out results_kws_stage2_analysis.json
+
 rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2) for the board -> artifacts/
 	./scripts/build_rknn_benchmark.sh
 
 clean:
-	rm -rf artifacts results results_repeat results_kws_host results_kws_logits_host conversion_logs
+	rm -rf artifacts results results_repeat results_kws_host results_kws_logits_host results_kws_stage2_host_* conversion_logs
