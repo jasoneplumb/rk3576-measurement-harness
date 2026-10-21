@@ -53,7 +53,9 @@ throughputs of arms 3 (1067–1085 rps) and 5 (1031–1078 rps) overlap.
    driver serializes command submission; the Python GIL partially serializes
    call issue; or a ~1 ms, 70 KB-working-set model is simply too small to
    exercise two cores. Resolving this is G4 (device-side profiling/trace
-   interfaces) and/or a larger workload — out of scope here.
+   interfaces) and/or a larger workload — out of scope here. **Follow-up
+   (#17):** with ResNet50 (~27 ms/call), separate cores do outscale the
+   same-core control; see `docs/results-multicontext-resnet50.md`.
 5. Near-1× scaling is a result about **this model, runtime, and host code
    path**, not a general claim that RK3576 NPU cores cannot run
    concurrently.

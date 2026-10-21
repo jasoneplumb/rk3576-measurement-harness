@@ -17,6 +17,19 @@ All notable changes to this project are documented here. The format follows
   no observable device-side core parallelism for the tiny CNN — separate
   cores scale 1.13× vs a 1.10× same-core control, with overlapping
   per-repeat ranges; see `docs/results-multicontext.md`.
+- ResNet50 saturation test through the unchanged 5-arm matrix (#17):
+  `make resnet50` fetches the SHA256-pinned rknn_model_zoo ResNet50 and
+  image, converts it unquantized for rk3576, and writes the stored input,
+  ORT-CPU fp32 reference, and a simulator-scaled tolerance
+  (`scripts/prepare_resnet50.py`; atol=0.06, rtol=0, plus a top-1 check).
+  `scripts/probe_output.py` adds an untimed board correctness probe.
+  Board result over two invocations (8400 requests, all within tolerance at
+  a deterministic max_abs_error of 0.0204): separate cores beat the
+  same-core control in all 6 repeats (55 vs 48 rps median, non-overlapping
+  ranges). That is host-visible evidence consistent with core-level
+  concurrency, not proof. Scaling stays far below 2×. RKNN export found to
+  be not byte-reproducible (weights identical). See
+  `docs/results-multicontext-resnet50.md`.
 
 ## [0.4.0] - 2026-10-20
 

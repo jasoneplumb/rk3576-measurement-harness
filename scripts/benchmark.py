@@ -91,8 +91,9 @@ class OrtBackend:
         o=ort.SessionOptions(); o.intra_op_num_threads=1; o.inter_op_num_threads=1
         o.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.session=ort.InferenceSession(path,sess_options=o,providers=['CPUExecutionProvider'])
+        self.input_name=self.session.get_inputs()[0].name  # 'input' (small CNN), 'data' (ResNet50)
     def infer(self,x):
-        return self.session.run(None, {'input':x})[0]
+        return self.session.run(None, {self.input_name:x})[0]
     def close(self): pass
 
 

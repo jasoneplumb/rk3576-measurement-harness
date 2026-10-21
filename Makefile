@@ -4,12 +4,15 @@
 IMAGE        := rkbase:latest
 IMAGE_RKNN   := rkbase-convert:latest
 PLATFORM     := linux/amd64
+# rknn_model_zoo examples/resnet sources (SHA256-pinned in scripts/prepare_resnet50.py)
+RN50_ONNX_URL  := https://ftrg.zbox.filez.com/v2/delivery/data/95f00b0fc900458ba134f8b180b3f7a1/examples/ResNet/resnet50-v2-7.onnx
+RN50_IMAGE_URL := https://raw.githubusercontent.com/airockchip/rknn_model_zoo/837db8e992815ff8647eadb709f07067f4bc3a71/examples/resnet/model/dog_224x224.jpg
 DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE=$(1) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -45,6 +48,17 @@ convert-build: ## Build the optional RKNN conversion image (large download)
 
 convert: ## ONNX -> RKNN for rk3576 (gate G7; must not block G1-G6)
 	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/convert_rknn.py
+
+resnet50: ## Issue #17 workload: fetch pinned zoo ResNet50 + image, reference/tolerance, convert
+	mkdir -p artifacts conversion_logs
+	test -f artifacts/resnet50-v2-7.onnx || curl -fsSL -o artifacts/resnet50-v2-7.onnx $(RN50_ONNX_URL)
+	test -f artifacts/dog_224x224.jpg || curl -fsSL -o artifacts/dog_224x224.jpg $(RN50_IMAGE_URL)
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/prepare_resnet50.py \
+		> conversion_logs/prepare_resnet50.log 2>&1 || { tail -n 30 conversion_logs/prepare_resnet50.log; exit 1; }
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/convert_rknn.py \
+		--model artifacts/resnet50-v2-7.onnx --output artifacts/resnet50_rk3576.rknn \
+		> conversion_logs/convert_resnet50.log 2>&1 || { tail -n 30 conversion_logs/convert_resnet50.log; exit 1; }
+	tail -n 6 conversion_logs/convert_resnet50.log
 
 clean:
 	rm -rf artifacts results results_repeat conversion_logs
