@@ -60,6 +60,28 @@ All notable changes to this project are documented here. The format follows
       contracts L and P per clip.
   - `simulator_tolerance.rk3576_simulator()` builds once for many
     inferences, fp16 or int8.
+- KWS Stage 3 (#3): on-board MFCC extraction as a timed stage,
+  pre-registered and pushed before the host equivalence check and the
+  board run.
+  - `scripts/mfcc.py` is upstream's MFCC front end in NumPy alone, so the
+    board venv needs no new package. It is now the single source of the
+    MFCC parameters and `decode_wav` for `kws_corpus.py`, whose TF graph
+    gained a float64 mode.
+  - `make kws-stage3-clips` rebuilds only the kws01 WAVs from the test
+    archive (`kws_corpus.py --stage clips`, no TensorFlow), checked against
+    Stage 2's clip and WAV hashes.
+  - `scripts/pipeline_eval.py` adds four modes:
+    - `tolerance`: a seeded 100-clip subset, and contract F's feature
+      tolerance (atol 0.002) from TF's own float32-vs-float64 error on the
+      900 held-out clips, with a discrimination check against wrong front
+      ends;
+    - `contract`: Stage 2's per-clip contract L for the subset;
+    - `run`: WAV decode, waveform, MFCC, inference call, and argmax,
+      timed per clip under a verified CPU affinity;
+    - `analyze`: contracts F and L per clip and the per-stage latency
+      split.
+  - `scripts/kws_stage3_board.sh` holds the board protocol: A72, A53, and
+    unpinned placements, each with an invocation and a repeat.
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
