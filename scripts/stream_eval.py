@@ -273,16 +273,20 @@ def detector_from(params):
     return Detector(params['smoothing_windows'], params['threshold'], params['refractory_samples'])
 
 
+def replay(ends, probs, params):
+    """Offline replay of the online detector: (score, class, state, fired) per window."""
+    d = detector_from(params)
+    return [d.update(end, p) for end, p in zip(ends, probs)]
+
+
+def decisions_of(ends, steps):
+    """Per-window states and the decisions [(end, keyword class, score)] of a replay."""
+    return ([state for _, _, state, _ in steps],
+            [(end, cls, score) for end, (score, cls, _, fire) in zip(ends, steps) if fire])
+
+
 def detect(ends, probs, params):
-    """Offline replay of the online detector: per-window states and the
-    decisions [(end, keyword class, score)]."""
-    d, states, decisions = detector_from(params), [], []
-    for end, p in zip(ends, probs):
-        score, cls, state, fire = d.update(end, p)
-        states.append(state)
-        if fire:
-            decisions.append((end, cls, score))
-    return states, decisions
+    return decisions_of(ends, replay(ends, probs, params))
 
 
 # --- event matching and the ledger (pure) -----------------------------------
@@ -412,6 +416,63 @@ def score_ledger(events, decisions, stream_seconds, refractory=None):
             **({} if refractory is None else {'refractory_exposed': {
                 'hits': sum(e['decision_end'] is not None for e in positives if e['segment'] in exposed),
                 'misses': sum(e['decision_end'] is None for e in positives if e['segment'] in exposed)}})}
+
+
+def miss_anatomy(events, decisions, ends, probs, states, params, window=WINDOW):
+    """Post hoc, descriptive. Per positive: the raw top-1 of the window whose
+    end is nearest the clip's end (the window best aligned with the clip, the
+    streaming analogue of Stage 2's isolated-clip call), and for each miss its
+    cause: wrong_class_fired (another keyword fired during it), refractory (the
+    true class reached the threshold only while refractory), or
+    below_threshold, with the true class's highest smoothed score."""
+    n, th = params['smoothing_windows'], params['threshold']
+    hist, smooth = deque(maxlen=n), []
+    for p in probs:                       # smoothed posteriors, buffered as the detector does
+        if p is None:
+            hist.clear()
+            smooth.append(None)
+            continue
+        hist.append(p)
+        smooth.append(np.mean(np.stack(hist), axis=0) if len(hist) == n else None)
+    ends = np.asarray(ends)
+    wrong = {d['segment'] for d in decisions if d['outcome'] == 'wrong_class'}
+    out = []
+    for e in events:
+        if e['kind'] != 'positive':
+            continue
+        aligned = int(np.argmin(np.abs(ends - e['end'])))
+        top1 = None if probs[aligned] is None else int(np.argmax(probs[aligned]))
+        row = {'segment': e['segment'], 'label_name': e['label_name'], 'hit': e['decision_end'] is not None,
+               'aligned_window_end': int(ends[aligned]), 'aligned_top1': top1,
+               'aligned_top1_correct': top1 == e['label']}
+        if not row['hit']:
+            idx = range(int(np.searchsorted(ends, e['onset'], 'right')),
+                        int(np.searchsorted(ends, e['end'] + window, 'left')))
+            true = [(smooth[i][e['label']], states[i]) for i in idx if smooth[i] is not None]
+            row['max_true_class_score'] = max((v for v, _ in true), default=None)
+            row['cause'] = ('wrong_class_fired' if e['segment'] in wrong else
+                            'refractory' if any(v >= th and st == 'refractory' for v, st in true) else
+                            'below_threshold')
+        out.append(row)
+    return out
+
+
+def anatomy_summary(rows):
+    from corpus_eval import proportion
+    misses = [r for r in rows if not r['hit']]
+    causes = {}
+    for r in misses:
+        causes[r['cause']] = causes.get(r['cause'], 0) + 1
+    scores = [r['max_true_class_score'] for r in misses if r['cause'] == 'below_threshold'
+              and r['max_true_class_score'] is not None]
+    return {'positives_aligned_window_top1_correct': proportion(sum(r['aligned_top1_correct'] for r in rows),
+                                                                len(rows)),
+            'misses_by_cause': dict(sorted(causes.items())),
+            'misses_with_aligned_top1_correct': sum(r['aligned_top1_correct'] for r in misses),
+            'hits_with_aligned_top1_wrong': sum(not r['aligned_top1_correct'] for r in rows if r['hit']),
+            'below_threshold_max_true_class_score': None if not scores else {
+                'median': float(np.median(scores)), 'max': float(max(scores)),
+                'at_least_0_5': sum(bool(v >= 0.5) for v in scores), 'n': len(scores)}}
 
 
 def choose(results):
@@ -749,17 +810,29 @@ def analyze(a):
                     'eval', streams['streams']['eval']['wav_sha256'], sha(PARAMS), model_sha):
                 raise SystemExit(f'FAIL: {d} is not the pre-registered stream / parameters / model')
             ends = [r['end_sample'] for r in rows]
-            states, decisions = detect(ends, probs, params)
+            steps = replay(ends, probs, params)
+            states, decisions = decisions_of(ends, steps)
             online = [(r['end_sample'], r['class'], r['score']) for r in rows if r['decision']]
             events, scored = ledger(decisions, segments)
+            anatomy = miss_anatomy(events, scored, ends, probs, states, params)
+            score_diff = [abs(x[0] - r['score']) for x, r in zip(steps, rows)
+                          if x[0] is not None and r['score'] is not None]
             scored_rows = [r for r in rows if r['logits'] is not None]
             timing = {k: {**percentiles([r[k] for r in scored_rows]),
                           'p99_us': float(np.percentile([r[k] for r in scored_rows], 99))} for k in TIMED}
             loop_s = meta['loop_wall_ns'] / 1e9
             runs.append({'dir': str(d), 'meta': meta, 'rows': rows, 'events': events, 'decisions': scored,
+                         'anatomy': anatomy,
                          'summary': {
                              'online_decisions_equal_offline': online == decisions
                              and [r['state'] for r in rows] == states,
+                             'online_vs_offline': {   # the strict check above also compares float64 scores
+                                 'states_equal': [r['state'] for r in rows] == states,
+                                 'decision_times_and_classes_equal': [d[:2] for d in online]
+                                 == [d[:2] for d in decisions],
+                                 'score_max_abs_difference': max(score_diff),
+                                 'windows_with_score_difference': sum(v > 0 for v in score_diff)},
+                             'miss_anatomy_post_hoc': anatomy_summary(anatomy),
                              'undefined_windows': states.count('undefined'),
                              **score_ledger(events, scored, seconds, params['refractory_samples']),
                              'wall_clock_not_detection_latency': {
@@ -816,7 +889,8 @@ def analyze(a):
     if host and board:
         result['host_vs_board'] = compare(host[0], board[0])
     ref = (board or host)[0]
-    result['ledger'] = {'source': ref['dir'], 'events': ref['events'], 'decisions': ref['decisions']}
+    result['ledger'] = {'source': ref['dir'], 'events': ref['events'], 'decisions': ref['decisions'],
+                        'miss_anatomy_post_hoc': ref['anatomy']}
     if host and board:
         hx = {e['segment']: e for e in host[0]['events']}
         result['ledger']['host_events'] = [hx[e['segment']] for e in ref['events']]

@@ -110,6 +110,9 @@ All notable changes to this project are documented here. The format follows
     refractory 2.0 s (`docs/kws_stage4/frozen_parameters.json`).
   - `scripts/kws_stage4_board.sh` holds the board protocol: two A72-pinned
     invocations over the evaluation stream.
+  - Post hoc, analysis side only: a per-miss cause breakdown, the
+    aligned-window model accuracy, and an online-vs-offline breakdown
+    (states, decision times and classes, float64 score differences).
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
@@ -166,6 +169,27 @@ All notable changes to this project are documented here. The format follows
     distinguished from A72.
   - **Correction to Stage 2:** RKNNLite logs an NCHW→NHWC input conversion
     on every call. It lies inside `inference_us` in both stages.
+- KWS Stage 4 result (`docs/results-kws-stage4.md`):
+  - **Board fp16 = host fp32, decision for decision,** on the 663.7 s
+    evaluation stream. Both invocations on each side were bit-identical.
+  - **Missed detections:** 42/200 = 21.0% (Wilson [15.9, 27.2]%).
+  - **False activations:** 17 = 92/h (Poisson [54, 148]/h). Ten were
+    wrong-class during a keyword and seven came on unknown words; none came
+    on silence or noise.
+  - **Detection latency** (onset → decision, stream sample clock): median
+    0.769 s, p95 1.196 s.
+  - **The predictions missed:** misses came in above the predicted ~9–19%
+    (dev 13.5%), and false activations at 17 against dev's 8. No dev-vs-eval
+    difference is claimed.
+  - **Model vs detector** (post hoc): the clip-aligned window is correct on
+    182/200 (91.0%). 26 of the 42 misses are clips the model classifies
+    correctly but whose smoothed score stayed below the 0.85 threshold.
+  - **Throughput:** 274–277 windows/s on A72 against the 25 required, so 11×
+    real time. MFCC is still the largest stage. 3–4 inference calls per
+    invocation exceeded 40 ms, at repeatable stream positions.
+  - **Decision rule 3 failed as written on the board:** the float64 scores
+    differ from the x86-64 replay by ≤ 2.2e-16. Every state, decision time,
+    and class is identical.
 
 ## [0.5.0] - 2026-10-21
 

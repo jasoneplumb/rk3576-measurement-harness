@@ -26,6 +26,44 @@ This document is committed in two steps, as in Stages 1–3:
 2. **Outcome** (appended afterwards). Evaluation-stream results are findings.
    The detection parameters are not revisited within this stage.
 
+**Result (2026-10-21):** pre-registration commit `30f4a85`, pushed before
+any evaluation-stream run, host or board.
+
+| Decisive quantity (evaluation stream, 663.7 s = 0.1844 h) | Host fp32 (ORT) | Board fp16 (RKNN, A72) |
+|---|---|---|
+| Missed detections | **42 / 200 = 21.0%** (Wilson 95% [15.9, 27.2]%) | **the same 42 events** |
+| False activations | **17 = 92 per hour** (exact Poisson 95% [54, 148]/h): 10 wrong-class during a positive, 7 on negative words, **0 on silence or noise** | **the same 17 decisions** |
+| Detection latency, onset → decision (158 hits, stream clock) | **median 0.769 s, p95 1.196 s**, range 0.419–1.512 s | **identical on all 158 events** |
+| Throughput (wall clock, not latency) | not an RK3576 quantity | **274 and 277 windows/s** against the 25 required: 11× real time |
+
+- **Board fp16 = host fp32, decision for decision.**
+  - Every decision time and class is identical, so every hit, miss, false
+    activation, and latency is too (exact McNemar p = 1; conditional test on
+    false activations p = 1).
+  - The logits are not bit-identical: they differ by at most 0.026.
+  - Per-window raw top-1 agrees on 16,563 of 16,568 windows. None of the
+    five disagreeing windows changed a decision.
+- **Deterministic:** the two board invocations produced bit-identical logits
+  and identical decisions, and so did the two host invocations.
+- **The registered predictions missed on detection quality.**
+  - Misses were 21.0% against dev's 13.5% and the predicted range of about
+    9–19%.
+  - False activations were 17 against dev's 8.
+  - The dev and eval intervals overlap, and no dev-vs-eval test was
+    registered, so no difference is claimed. The frozen point was the best of
+    252 on dev, so its dev score is optimistically biased (not tested here).
+- **The model is not what got worse** (post hoc, descriptive). The window
+  aligned with each positive clip classifies 182/200 = 91.0% [86.2, 94.2]%
+  correctly, which is Stage 2's kws01 accuracy (91.9%) again.
+  - 26 of the 42 misses are clips that window classifies correctly. The
+    detection stage lost them: 21 of those reached a smoothed true-class
+    score ≥ 0.5 but stayed below 0.85.
+- **Decision rule 3, as written, failed on the board.** The online scores
+  differ from the x86-64 replay by ≤ 2.2e-16 (float64 rounding across
+  architectures) on 1,956 windows. Every state, decision time, and class is
+  identical. This is not a pipeline defect, but the strict check failed and
+  is reported as failed.
+
 ## Pre-registration
 
 ### One timestamp domain
@@ -334,3 +372,232 @@ runs librknnrt 2.3.2 from `/usr/lib`.
 - **Duty cycling and power states.**
 - **Word-onset latency:** the latency to the spoken word's own onset inside
   its clip, which the dataset does not annotate.
+
+## Outcome
+
+### Runs and identity
+
+- **Host:** `make kws-stage4-host` ran in `rkbase` (`sha256:ecd5df33…4a00`)
+  at 2026-10-21 20:45:30–20:45:52 UTC, after the pre-registration push. It
+  ran two invocations, each over the whole stream once with online
+  detection.
+- **Board:** `scripts/kws_stage4_board.sh` (`074f1b10…27a0`) ran detached at
+  20:46:02–20:48:05 UTC on the exclusive board (`pgrep` empty, load average
+  0.15 at start).
+  - The board copy was moved to commit `30f4a85` before the run. `git
+    ls-files | tar` carried the tracked files. This clone's `.git` is a
+    worktree pointer file, so the git metadata went over as a bundle,
+    followed by `git checkout -f` onto byte-identical files.
+  - Both invocations record `git_commit` `30f4a85`.
+  - `git_dirty` is true. The cause is untracked files that predate this
+    stage (macOS `._*` resource forks, an old `stage1_board.sh`); no tracked
+    file was modified.
+  - `stream_eval.py` was `8cfe0d69…`, the pre-registration version.
+- **Every run passed identity (rule 1):**
+  - stream `ef9c37f1…7c44`, also checked on the board with `sha256sum`
+    before the run;
+  - parameters `2c277491…edac`;
+  - model `f54e2f32…e1de` (host) / `d8f1bd2e…2249` (board);
+  - rows matching their recorded SHA256 and the 16,568-window schedule;
+  - no undefined window.
+- **Board placement:** both invocations requested cpus 4–7, and
+  `Cpus_allowed_list` read back 4–7. `OPENBLAS_NUM_THREADS=OMP_NUM_THREADS=1`.
+- **Board runtime:** `runtime_library` `/usr/lib/librknnrt.so`
+  `d31fc19c…38e8` (2.3.2, the same as Stages 2–3).
+  RKNNLite logged its NCHW→NHWC input conversion on every call, as in
+  Stage 3. That conversion lies inside `inference_us`.
+- **cpufreq:** both policies used the `ondemand` governor. They read 2016
+  (A53) and 2208 (A72) MHz before and after each invocation. These are
+  snapshots, not a trace.
+- **Analysis:** `make kws-stage4-analyze` produced
+  `results_kws_stage4_analysis.json` (SHA256 `780602ab…7e76`; two runs gave
+  byte-identical files).
+  - Its analysis-side code was extended after the outcome, as described
+    under rule 3 and "Why positives were missed".
+  - The run path, the detector, the matching rules, and every rule-1 to
+    rule-6 quantity are unchanged. The unit tests pin the detector and the
+    ledger.
+
+### Decisive quantities (rule 2)
+
+| | Host fp32 | Board fp16 |
+|---|---|---|
+| Positives hit | 158 / 200 | 158 / 200, the same events |
+| Misses | 42 / 200 = 21.0% [15.9, 27.2]% | identical |
+| Misses per keyword | down 3, go 4, left 3, **no 7**, off 4, on 4, right 4, stop 5, up 4, yes 4 | identical |
+| False activations | 17 in 0.1844 h = 92.2/h [53.7, 147.6]/h | identical |
+| — wrong class during a positive | 10: up→stop, stop→up, stop→off, off→up ×2, up→off, no→down, go→left, stop→go, go→stop | identical |
+| — during a negative word | 7: one→on ×2, one→left, seven→on, eight→off, sheila→up, dog→go | identical |
+| — on silence clips / noise sections | **0 / 0** | identical |
+| Latency onset → decision | median **0.769 s**, p95 **1.196 s**, mean 0.804 s, range 0.419–1.512 s | identical on all 158 |
+| Latency relative to clip end | median −0.232 s, p95 +0.196 s, range −0.581 to +0.512 s | identical |
+
+- **Most decisions fire before the clip has finished playing.** The median
+  hit comes 0.23 s before the clip's last sample, and the window then
+  contains about 0.77 s of the clip.
+- **The latency spread includes the word's position inside its clip.** The
+  dataset does not annotate that position (see "One timestamp domain"), so
+  part of the 0.42–1.51 s range is where each speaker said the word.
+- **No false activation came from non-speech.** That covers 164 s of silence
+  clips and 199.7 s of noise, including the full-scale white and pink noise.
+  Every false activation happened during a spoken word: a confusable keyword
+  pair (up/off/stop, go/left/no/down) or an unknown word ("one" → on/left
+  three times).
+  - The noise recordings are training material (see the caveats), so the
+    zero is not evidence about unseen noise.
+
+### Host vs board (rule 4)
+
+- **Decisions:** identical sets, so identical misses (McNemar: 0 discordant
+  events, p = 1), identical false activations (17 vs 17, p = 1), and
+  identical latency on all 158 events both hit (board − host = 0 for each).
+- **Logits** (descriptive): max |board − host| = 0.026. That is half of
+  Stage 1's logits atol, though no contract was registered for stream
+  windows.
+  - Raw top-1 differs on 5 of 16,568 windows (99.97% agreement).
+  - Smoothing over five windows and the 0.85 threshold absorbed all five.
+- In stream form, the fp16 deployment reproduces the fp32 reference's
+  detection behavior exactly on this stream. It extends Stage 2's
+  identical-top-1 result from isolated clips to overlapping windows that
+  straddle segment boundaries.
+
+### Determinism (rule 5)
+
+- **Board:** the two invocations produced bit-identical logits on all 16,568
+  windows and identical decisions.
+- **Host:** the two invocations likewise produced bit-identical logits and
+  identical decisions.
+
+### Online vs offline (rule 3): failed as written; no pipeline defect
+
+- **Host:** the recorded decisions, states, and scores equal the replay
+  exactly.
+- **Board:** the strict check, which compares the recorded float64 scores
+  bit for bit, **failed** on both invocations.
+  - The board's online scores differ from the x86-64 replay of the same
+    logits on 1,956 of 16,564 scored windows, by at most 2.2e-16. That is one
+    float64 rounding step near 1.0, from the float64 softmax and mean on
+    aarch64 vs x86-64.
+  - Every detector state, decision time, and decision class is identical, so
+    the outcome of rule 3's intent (the replay reproduces the deployed
+    decisions) holds.
+  - The rule should have compared states and decisions, not raw float
+    scores, across architectures.
+  - The analysis now reports both the strict flag and the breakdown
+    (`online_vs_offline`).
+  - A score within 2.2e-16 of the threshold could in principle flip a
+    decision across architectures. No score came that close.
+
+### Why positives were missed (post hoc, descriptive)
+
+These quantities were added to the analysis after the outcome was seen. They
+were not registered, and no parameter follows from them.
+
+- **Model accuracy on these positives:** for each positive, take the one
+  window whose end is nearest the clip's end, offset ≤ 20 ms. That window is
+  the streaming analogue of Stage 2's isolated-clip call.
+  - Its raw top-1 is correct on **182 / 200 = 91.0%** [86.2, 94.2]%, in line
+    with Stage 2's 919/1000 on kws01.
+  - The detector's 158 hits sit **24 events below** the model's 182.
+- **Causes of the 42 misses** (mutually exclusive, in this order):
+  - **wrong_class_fired, 10:** another keyword fired during the event, and
+    the 2 s refractory then covered the rest of it.
+  - **refractory, 1:** the true class reached ≥ 0.85 only while the
+    detector was refractory from the previous word's decision.
+  - **below_threshold, 31:** the true class's smoothed score never reached
+    0.85.
+    - 21 of them peaked between 0.5 and 0.85 (median 0.71, highest 0.847).
+    - In 26 of the 42 misses the aligned window's top-1 was correct.
+- **Refractory exposure** (registered, descriptive): 108 of 200 positives
+  were exposed, 89 hits and 19 misses. Only one miss was actually blocked,
+  so the dense spacing caveat cost little at this operating point.
+- **Interpretation, not tested:** most of the detection stage's loss is the
+  0.85 threshold on a 5-window mean, which trims correct but less confident
+  clips. The rest is confusable keyword pairs firing first. A lower
+  threshold would trade misses for false activations, as the dev grid shows
+  (threshold 0.7: 22 misses, 17 false activations on dev). Choosing it now
+  would mean tuning on evaluation data, which this stage does not do.
+
+### Wall-clock cost and throughput (rule 6, not latency)
+
+Host-observed wall time per window. These stage times are not part of
+detection latency. Board pass values are given as invocation / repeat.
+
+| Stage | Board median (µs) | Board p99 (µs) | Board max (µs) |
+|---|---|---|---|
+| `read_us` (640 samples from the file) | 56 / 48 | 100 / 93 | 149 / 155 |
+| `ring_us` (push + window copy) | 50 / 50 | 78 / 77 | 114 / 121 |
+| `preprocess_us` (x / max(x)) | 284 / 281 | 330 / 329 | 362 / 469 |
+| `mfcc_us` | **1517 / 1505** | 1623 / 1621 | 1789 / 1976 |
+| `inference_us` (synchronous call) | **1339 / 1329** | 1912 / 1891 | **68,797 / 66,382** |
+| `postprocess_us` (float64 softmax + detector) | 339 / 338 | 392 / 390 | 444 / 657 |
+| `total_us` | **3602 / 3567** | 4177 / 4140 | 70,977 / 68,488 |
+
+- **The board keeps up with real time by 11×.** Loop throughput was
+  **274.2 and 277.0 windows/s** against the required 25 (16000 / 640). The
+  11.1 minutes of stream took 60.4 and 59.8 s. The criterion (every board
+  invocation > 25 windows/s) is met.
+  - The prediction was about 300 windows/s. The shortfall is mostly the new
+    per-window stages: ring copy, softmax, and the detector, about 0.4 ms
+    together.
+- **Stage split:**
+  - MFCC is still the largest stage (42% of the median window).
+  - The inference call follows (37%).
+  - The CPU front end, from read through preprocess and MFCC, takes 1.9 ms
+    of 3.6 ms.
+  - Stage 3's A72 split had MFCC at 1373–1531 µs and the call at 1140–1299
+    µs. Stage 4's call median, 1329–1339 µs, lies above Stage 3's range;
+    this is not explained, and is noted as Stage 3 noted its own call median.
+- **Rare long calls:** 3 and 4 windows took longer than one hop (40 ms).
+  - All of the excess was inside `inference_us` (38–69 ms).
+  - They fell at nearly the same stream positions in both invocations
+    (windows 668, 6381/6388, 13253/13260), like Stage 2's deterministic
+    ~36 ms outlier. The cause is not identified.
+  - In a paced pipeline, such a window would be absorbed by the 2 s ring
+    (32,000 samples) and the 11× margin. That claim is unmeasured until
+    Stage 4b paces real audio.
+- **Host:** 1608–1716 windows/s in the Docker VM. This says nothing about
+  the RK3576.
+
+### Predictions vs outcome
+
+| Registered prediction | Outcome |
+|---|---|
+| Host eval misses near dev, about [9, 19]% | **Missed:** 21.0% [15.9, 27.2]% |
+| False activations of the same order as dev (single digits to low teens) | **Missed:** 17 (dev 8) |
+| Board = host on almost every event, a few differences possible | **Exceeded:** identical on every event and decision |
+| Board keeps up by a wide margin, about 300 windows/s | **Held:** 274–277 windows/s, 11× real time |
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Pre-registration commit | `30f4a85` (pushed before any evaluation run) |
+| Evaluation stream WAV / PCM / manifest | `ef9c37f1…7c44` / `edeb8e04…aad` / `13cb2d0d…f5cb` |
+| `streams.json` | `1bb7b005…7e42` |
+| Frozen parameters | `2c277491…edac` (dev grid `f618859a…6988`) |
+| Models | ORT logits ONNX `f54e2f32…e1de`; board fp16 logits RKNN `d8f1bd2e…2249` |
+| Runtime library (board) | `/usr/lib/librknnrt.so` `d31fc19c…38e8` (2.3.2) |
+| Feature extractor | `mfcc.py` `2c046c54…b889` (Stage 3) |
+| Run-path script | `stream_eval.py` `8cfe0d69…` (host and board) |
+| Board script | `kws_stage4_board.sh` `074f1b10…27a0` |
+| Images | `rkbase` `sha256:ecd5df33…4a00` |
+
+Raw rows, run records, and the analysis JSON stay out of git (`results_kws*`,
+`results_board_kws*`). The stream WAVs are regenerated byte-identically by
+`make kws-stage4-streams`.
+
+### What this does not show
+
+- **Energy:** NOT measured at any of the three boundaries.
+- **Microphone acquisition and acquisition-to-decision latency:** NOT
+  measured (Stage 4b). Playback here is unpaced, from a file.
+- **Device-side times:** NOT measured. `inference_us` is synchronous call
+  wall time.
+- **A product operating point:** the false-activation resolution is 5.4/h
+  per event on 0.18 h of stream, and the noise is training material. The
+  frozen parameters suit this stream's density (word onsets about 2 s
+  apart). Nothing here bounds false activations at the ≲ 1/h rates a
+  deployed wake word needs.
+- **Latency to the spoken word's onset:** NOT measured. The dataset does not
+  annotate where the word sits inside its clip.

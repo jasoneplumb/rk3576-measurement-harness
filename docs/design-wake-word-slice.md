@@ -179,6 +179,22 @@ onto the board, from 100 pinned kws01 WAVs (a seeded subset).
   placement. The CPU front end is ~60% of per-clip wall time, and every
   stage is 1.4–1.8× slower on the A53 cluster.
 
+**Stage 4 (done, `docs/results-kws-stage4.md`).** Stage 4 is the first
+streaming stage: a file-fed ring buffer, a 1 s window every 40 ms, Stage 3's
+front end and model, and a detector (5-window mean, threshold 0.85, 2 s
+refractory).
+- **Timestamp domain:** detection latency is defined only on the stream's
+  sample clock. Wall-clock stage times are kept separate.
+- **Streams:** two disjoint 663.7 s streams were built from the pinned
+  Speech Commands archives. The parameters were tuned on the development
+  stream and frozen before the evaluation stream was run.
+- **Host vs board:** host fp32 and board fp16 agreed decision for decision.
+- **Accuracy:** 21% of positives were missed, against 13.5% on the
+  development stream. The aligned-window model accuracy was 91%, so most of
+  that loss is in the detection stage. No false activation came from
+  silence or noise.
+- **Throughput:** the board kept up with real time by 11×.
+
 ## Out of scope for this slice (issue stubs to file later)
 
 Each item is a separate issue when its stage starts. None is started here.
@@ -187,7 +203,8 @@ Each item is a separate issue when its stage starts. None is started here.
    ALSA capture, device/rate/format provenance, capture timestamp domain.
 2. **feat(audio): streaming ring-buffer pipeline with sliding-window
    inference.** Window/hop configuration, detection post-processing
-   (smoothing, threshold, refractory period), per-stage timestamps.
+   (smoothing, threshold, refractory period), per-stage timestamps. Done in
+   Stage 4 with deterministic playback.
 3. **feat(power): energy measurement backend.** Instrumentation choice per
    boundary (see below), sampling rate, synchronization with request
    timestamps.
@@ -218,7 +235,7 @@ No energy figure, estimate, or proxy is reported anywhere in this slice.
 | **1 (done)** | Correctness contract that fits the NPU's fp16 output (from the Stage 0 finding): logits-level comparison (softmax removed or evaluated host-side) and/or an analytically derived fp16 floor, **fixed before its board run** | Board output within the new contract on the stored input; documented fp16 behavior of the output stage (min-normal floor, near-1.0 resolution). **Result:** logits contract passed (1.09e-2 vs atol 0.05, all 1200 samples). The floor applies to all 11 sub-normal classes, and the peak lands one step below 1.0. Without softmax the call is ~150–190 µs faster (host-observed). See `docs/results-kws-stage1.md` |
 | **2 (done)** | Fixed corpus: MLPerf Tiny's `kws01` test-file list (Speech Commands v2 test split), features generated once, SHA256-pinned; fp32 and i8 RKNN variants. Correctness uses Stage 1's contract L per clip; contract P gets its first independent test | Top-1 accuracy, host fp32 vs board, on the identical corpus, with a binomial confidence interval; per-class confusion. **Result:** host fp32 and board fp16 both 919/1000 (Wilson 95% [90.0, 93.4]%), identical top-1 on every clip; board int8 914/1000 [89.5, 93.0]%, 993/1000 agreement, not different from host (exact McNemar p = 0.0625). Contract L passed on all 1000 clips; contract P failed its independent test (349/1000 clips), because it omits the upstream fp16 logit error. See `docs/results-kws-stage2.md` |
 | **3 (done)** | On-board feature extraction (MFCC from pinned WAV clips) as a timed stage | Per-stage latency split (feature extraction vs inference call); features equivalent to the TensorFlow pipeline within a justified tolerance. **Result:** a NumPy-only MFCC (`scripts/mfcc.py`) met contract F (atol 0.002, from TF's own float32 error) on 100/100 held-out clips, worst 0.07 atol, on host and board; contract L passed on all 1800 board calls. MFCC pass medians were 1373–1531 µs on A72 and 2488–2550 µs on A53, against inference-call medians of 1140–1299 and 2103–2199 µs: feature extraction is the largest stage. See `docs/results-kws-stage3.md` |
-| 4 | Deterministic-playback streaming pipeline: file-fed ring buffer, sliding window, detection logic; corpus concatenated from positives, negatives, silence, and noise | Detection latency distribution (event onset → decision, one defined timestamp domain), missed detections, false activations per hour |
+| **4 (done)** | Deterministic-playback streaming pipeline: file-fed ring buffer, sliding window, detection logic; corpus concatenated from positives, negatives, silence, and noise | Detection latency distribution (event onset → decision, one defined timestamp domain), missed detections, false activations per hour. **Result:** on a pinned 663.7 s evaluation stream (200 positives, 100 negatives, silence, noise; parameters frozen on a disjoint development stream), host fp32 and board fp16 made identical decisions: 42/200 misses (21.0%, Wilson [15.9, 27.2]%), 17 false activations (92/h, Poisson [54, 148]/h; none on silence or noise), latency median 0.769 s and p95 1.196 s on the stream's sample clock. The board ran at 274–277 windows/s against 25 required. See `docs/results-kws-stage4.md` |
 | 4b | Live microphone acquisition replacing playback (stub 1) | Acquisition-to-decision latency, and the difference from Stage 4 on a played-back reference signal |
 | 5 | Energy instrumentation, boundary 3 first (stub 3) | Whole-device energy per hour of continuous listening and per inference window, labeled with its boundary; boundaries 1–2 stay NOT measured until hardware supports them |
 | 6 | Duty cycling / power states (stub 4) | Energy and detection-latency trade-off across duty-cycle settings |

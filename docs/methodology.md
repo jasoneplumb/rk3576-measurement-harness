@@ -92,7 +92,16 @@ float32 − TF float64|, taken on clips held out from the evaluated subset,
 with the same 4× margin. A discrimination check shows that the tolerance
 rejects plausible wrong implementations. Its timed pipeline records the
 process's CPU affinity, because placement on the A53 or A72 cluster changes
-every stage (`docs/results-kws-stage3.md`).
+every stage (`docs/results-kws-stage3.md`). KWS Stage 4 runs the
+pipeline as a stream. Detection latency there lives in one timestamp domain,
+the stream's sample clock: event onset is a sample index, and the decision
+time is the end sample of the deciding window. Per-window wall times are
+recorded alongside in their own namespace, and are reported only as
+throughput against the real-time rate, never as latency. Detection
+parameters are tuned on a disjoint development stream and frozen before the
+evaluation stream runs. Misses are reported as k/n with a Wilson interval,
+and false activations as a count with the stream length and an exact Poisson
+rate per hour (`docs/results-kws-stage4.md`).
 
 ## Output validation
 

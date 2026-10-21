@@ -9,8 +9,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 import numpy as np
 
-from stream_eval import (HOP, KEYWORDS, WINDOW, Detector, RingBuffer, check_layout, choose, detect, exact_cuts,
-                         gate, keyword_score, layout, ledger, noise_sections, overlaps, poisson_interval,
+from stream_eval import (HOP, KEYWORDS, WINDOW, Detector, RingBuffer, anatomy_summary, check_layout, choose,
+                         detect, exact_cuts, gate, keyword_score, layout, ledger, miss_anatomy, noise_sections,
+                         overlaps, poisson_interval,
                          rate_per_hour, refractory_exposed, score_ledger, speaker_of, split_half,
                          window_ends)
 
@@ -237,6 +238,31 @@ class TestLedger(unittest.TestCase):
         s = score_ledger(events, out, 10 * W / 16000, 2 * W)
         self.assertEqual(s['refractory_exposed'], {'hits': 0, 'misses': 1})
         self.assertNotIn('refractory_exposed', score_ledger(events, out, 1.0))
+
+    def anatomy(self, spans, refractory):
+        """spans: [(lo, hi, class)]: windows ending in (lo, hi] carry 0.99 on class; others silence."""
+        ends = list(range(W, 10 * W + 1, HOP))
+        ps = [next((probs(k, 0.99) for lo, hi, k in spans if lo < e <= hi), probs(10, 0.95)) for e in ends]
+        params = {'smoothing_windows': 1, 'threshold': 0.85, 'refractory_samples': refractory}
+        states, decisions = detect(ends, ps, params)
+        events, out = ledger(decisions, self.segs)
+        return {r['segment']: r for r in miss_anatomy(events, out, ends, ps, states, params)}
+
+    def test_miss_causes(self):
+        a = self.anatomy([(3 * W // 2, 2 * W, 9), (7 * W // 2, 4 * W, 9)], W // 2)
+        self.assertTrue(a[1]['hit'] and a[1]['aligned_top1_correct'])
+        self.assertEqual((a[3]['cause'], a[3]['aligned_top1']), ('wrong_class_fired', 9))
+        self.assertEqual(a[7]['cause'], 'below_threshold')
+        self.assertAlmostEqual(a[7]['max_true_class_score'], 0.05 / 11)
+        s = anatomy_summary(list(a.values()))
+        self.assertEqual(s['misses_by_cause'], {'below_threshold': 1, 'wrong_class_fired': 1})
+        self.assertEqual(s['positives_aligned_window_top1_correct']['k'], 1)
+
+    def test_refractory_cause(self):
+        a = self.anatomy([(3 * W // 2, 2 * W, 9), (7 * W // 2, 4 * W, 3)], 3 * W)
+        self.assertTrue(a[1]['hit'])
+        self.assertEqual(a[3]['cause'], 'refractory')
+        self.assertTrue(a[3]['aligned_top1_correct'])
 
     def test_late_decision_is_not_a_hit(self):
         # the window ending one window after the clip's end no longer holds any of it
