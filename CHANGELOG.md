@@ -82,6 +82,34 @@ All notable changes to this project are documented here. The format follows
       split.
   - `scripts/kws_stage3_board.sh` holds the board protocol: A72, A53, and
     unpinned placements, each with an invocation and a repeat.
+- KWS Stage 4 (#3): a deterministic-playback streaming pipeline. The
+  parameters, decision rules, and expected-events manifest were frozen and
+  pushed before any evaluation-stream run.
+  - **One timestamp domain:** detection latency is measured on the stream's
+    sample clock, from event onset to the end sample of the deciding
+    window. Wall-clock stage times are recorded separately and never enter
+    it.
+  - `make kws-stage4-streams` builds two disjoint, byte-reproducible streams
+    of 663.7 s each from the TFDS-pinned archives. kws01 is excluded.
+    - They are split by speaker, by silence clip, and by noise-recording
+      half.
+    - Each holds 200 keyword positives, 100 `_unknown_` negatives, 164
+      `_silence_` clips, and about 200 s of `_background_noise_` sections.
+    - The committed manifests and hashes are in `docs/kws_stage4/`.
+  - `scripts/stream_eval.py` adds four modes:
+    - `build`: constructs both streams;
+    - `run`: a file-fed ring buffer and a 1 s window every 40 ms through
+      Stage 3's MFCC and model, then a host softmax and the detector
+      (smoothing, threshold, refractory), with per-window raw rows and a
+      verified CPU affinity;
+    - `tune`: the parameter grid, on the development stream only;
+    - `analyze`: the per-event ledger, misses (Wilson), false activations
+      per hour (exact Poisson), the latency distribution, host vs board
+      (exact McNemar), determinism, and throughput.
+  - Frozen on the development stream: smoothing 5 windows, threshold 0.85,
+    refractory 2.0 s (`docs/kws_stage4/frozen_parameters.json`).
+  - `scripts/kws_stage4_board.sh` holds the board protocol: two A72-pinned
+    invocations over the evaluation stream.
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
