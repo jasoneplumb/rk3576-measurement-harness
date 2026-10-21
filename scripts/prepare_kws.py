@@ -13,6 +13,11 @@ two containers (TensorFlow/tf2onnx and rknn-toolkit2 do not share a protobuf pin
       ORT-CPU fp32 reference on the stored input; ORT must agree with the
       TensorFlow output within the ORT tolerance (conversion fidelity); the
       rk3576 simulator sets the rknn tolerance scale (simulator_tolerance.py).
+  --stage logits     rkbase-convert (Stage 1, after --stage reference)
+      Strips the trailing Softmax from the canonical ONNX (contract L in
+      fp16_output_stage.py): ORT-CPU fp32 reference logits, whose host softmax
+      must reproduce the Stage 0 reference within the ORT tolerance; tolerance
+      scale = max(rk3576 simulator deviation, fp16 output rounding floor).
 
 Why the SavedModel, not upstream's kws_ref_model_float32.tflite: despite its
 name that file stores the five standard-conv weights as int8 (dynamic-range
@@ -72,6 +77,10 @@ TF_OUT = Path('artifacts/kws_tf_output.npy')
 EXPORT_MANIFEST = Path('artifacts/kws_export.json')
 REFERENCE = Path('artifacts/kws_reference.npy')
 JUSTIFICATION = Path('artifacts/kws_tolerance_justification.json')
+LOGITS_NAME = 'logits'
+LOGITS_ONNX = Path('artifacts/kws_ref_model_logits.onnx')
+LOGITS_REFERENCE = Path('artifacts/kws_reference_logits.npy')
+LOGITS_JUSTIFICATION = Path('artifacts/kws_logits_tolerance_justification.json')
 
 
 def source_url(name):
@@ -146,22 +155,53 @@ def canonical_names(model):
     return model
 
 
-def cross_check(ort_out, tf_out, atol=ORT_DEFAULT_ATOL, rtol=ORT_DEFAULT_RTOL):
-    """ONNX conversion fidelity: two independent fp32 implementations (ORT on
-    the converted ONNX, TensorFlow on the source SavedModel) must agree within
-    the tolerance the ORT host gate enforces, and on top-1."""
-    o = np.asarray(ort_out, np.float64).reshape(-1)
-    t = np.asarray(tf_out, np.float64).reshape(-1)
-    if o.size != t.size:
-        raise SystemExit(f'FAIL: ORT output has {o.size} elements, TensorFlow {t.size}')
-    deviation = float(np.max(np.abs(o - t)))
-    agreement = class_agreement(o, t)
-    if not np.allclose(o, t, atol=atol, rtol=rtol):
-        raise SystemExit(f'FAIL: ORT vs TensorFlow deviation {deviation} exceeds atol={atol}/rtol={rtol}')
+def strip_softmax(model, output_name=LOGITS_NAME):
+    """Stage 1: remove the graph's trailing Softmax so the model outputs the
+    logits, renamed `output_name`. Refuses anything but one Softmax over the
+    last axis producing the sole graph output; every other node, initializer,
+    and value is untouched."""
+    from onnx import helper
+    g = model.graph
+    if len(g.output) != 1:
+        raise ValueError(f'expected one graph output, found {len(g.output)}')
+    out = g.output[0]
+    producers = [n for n in g.node if out.name in n.output]
+    if len(producers) != 1 or producers[0].op_type != 'Softmax':
+        raise ValueError(f'graph output {out.name!r} is not produced by a Softmax')
+    sm = producers[0]
+    if any(out.name in n.input for n in g.node):
+        raise ValueError(f'softmax output {out.name!r} is also consumed inside the graph')
+    rank = len(out.type.tensor_type.shape.dim)
+    axis = next((helper.get_attribute_value(a) for a in sm.attribute if a.name == 'axis'), -1)
+    if axis not in (-1, rank - 1):
+        raise ValueError(f'softmax axis {axis} is not the last axis of a rank-{rank} output')
+    logits = sm.input[0]
+    for node in g.node:
+        node.input[:] = [output_name if n == logits else n for n in node.input]
+        node.output[:] = [output_name if n == logits else n for n in node.output]
+    g.node.remove(sm)
+    out.name = output_name
+    return model
+
+
+def cross_check(actual, expected, label='ort_vs_tensorflow', atol=ORT_DEFAULT_ATOL, rtol=ORT_DEFAULT_RTOL):
+    """Two fp32 computations of the same function must agree within the
+    tolerance the ORT host gate enforces, and on top-1. Stage 0 (conversion
+    fidelity): ORT on the converted ONNX vs TensorFlow on the source SavedModel.
+    Stage 1: host softmax of the stripped model's ORT logits vs the Stage 0
+    reference, so the strip removed exactly the softmax."""
+    a = np.asarray(actual, np.float64).reshape(-1)
+    e = np.asarray(expected, np.float64).reshape(-1)
+    if a.size != e.size:
+        raise SystemExit(f'FAIL: {label}: {a.size} vs {e.size} elements')
+    deviation = float(np.max(np.abs(a - e)))
+    agreement = class_agreement(a, e)
+    if not np.allclose(a, e, atol=atol, rtol=rtol):
+        raise SystemExit(f'FAIL: {label} deviation {deviation} exceeds atol={atol}/rtol={rtol}')
     if not agreement['top1_match']:
-        raise SystemExit('FAIL: ORT top-1 disagrees with TensorFlow')
-    return {'ort_vs_tensorflow_max_abs_deviation': deviation, 'ort_atol': atol, 'ort_rtol': rtol,
-            'ort_vs_tensorflow': agreement}
+        raise SystemExit(f'FAIL: {label} top-1 disagrees')
+    return {f'{label}_max_abs_deviation': deviation, 'ort_atol': atol, 'ort_rtol': rtol,
+            label: agreement}
 
 
 def check_sources():
@@ -268,10 +308,61 @@ def reference():
                                             'atol', 'rtol', 'simulator_vs_reference')}, indent=2))
 
 
+def logits():
+    import onnx
+    import onnxruntime as ort
+    from benchmark import OrtBackend
+    from fp16_output_stage import fp16_rounding_floor, softmax, softmax_relative_bound
+    from simulator_tolerance import justify, simulate_rk3576
+
+    check_sources()
+    stage0 = json.loads(JUSTIFICATION.read_text())
+    for path, want in ((ONNX, stage0['onnx_sha256']), (INPUT, stage0['input_sha256']),
+                       (REFERENCE, stage0['reference_sha256'])):
+        if sha(path) != want:
+            raise SystemExit(f'FAIL: {path} does not match {JUSTIFICATION}; rerun --stage reference')
+    model = strip_softmax(onnx.load(str(ONNX)))
+    onnx.checker.check_model(model)
+    onnx.save(model, str(LOGITS_ONNX))
+    x = np.load(INPUT, allow_pickle=False)
+    z = np.asarray(OrtBackend(str(LOGITS_ONNX)).infer(x), np.float32)
+    np.save(LOGITS_REFERENCE, z)
+    fidelity = cross_check(softmax(z), np.load(REFERENCE, allow_pickle=False),
+                           label='host_softmax_vs_stage0_reference')
+    sim = simulate_rk3576(str(LOGITS_ONNX), x)
+    tolerance = justify(sim, z, floor=fp16_rounding_floor(z))
+
+    from importlib.metadata import version
+    basis = {'contract': 'Stage 1 contract L: softmax-stripped DS-CNN, ORT-CPU fp32 reference '
+                         'logits whose host softmax reproduces the Stage 0 reference '
+                         '(ort_atol/ort_rtol); tolerance scale = max(rk3576 simulator deviation, '
+                         'fp16 output rounding floor), not a bound; finite, element count, top-1',
+             'source': stage0['source'], 'input': stage0['input'],
+             'stage0_justification_sha256': sha(JUSTIFICATION),
+             'stage0_onnx_sha256': sha(ONNX), 'stage0_reference_sha256': sha(REFERENCE),
+             'onnx_sha256': sha(LOGITS_ONNX), 'input_sha256': sha(INPUT),
+             'reference_sha256': sha(LOGITS_REFERENCE),
+             'input_shape': list(x.shape), 'reference_shape': list(z.shape),
+             'reference_top1_label': label_of(z), 'labels': list(LABELS),
+             'reference_logits': z.reshape(-1).tolist(),
+             'simulator_logits': np.asarray(sim, np.float64).reshape(-1).tolist(),
+             'onnxruntime_version': ort.__version__, 'numpy_version': np.__version__,
+             'rknn_toolkit2_version': version('rknn-toolkit2'),
+             **fidelity, **tolerance,
+             'host_softmax_relative_bound': softmax_relative_bound(tolerance['atol'])}
+    LOGITS_JUSTIFICATION.write_text(json.dumps(basis, indent=2) + '\n')
+    print(json.dumps({k: basis[k] for k in ('reference_top1_label', 'reference_logits',
+                                            'host_softmax_vs_stage0_reference_max_abs_deviation',
+                                            'simulator_max_abs_deviation', 'analytic_floor',
+                                            'tolerance_scale_source', 'reference_peak_abs', 'atol',
+                                            'rtol', 'host_softmax_relative_bound',
+                                            'simulator_vs_reference')}, indent=2))
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--stage', required=True, choices=['export', 'reference'])
-    {'export': export, 'reference': reference}[p.parse_args().stage]()
+    p.add_argument('--stage', required=True, choices=['export', 'reference', 'logits'])
+    {'export': export, 'reference': reference, 'logits': logits}[p.parse_args().stage]()
 
 
 if __name__ == '__main__':

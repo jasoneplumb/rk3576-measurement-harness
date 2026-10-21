@@ -19,7 +19,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host rknn-benchmark clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host rknn-benchmark clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -91,8 +91,22 @@ kws-host: ## Issue #3 host gate: ORT on the KWS ONNX vs stored reference -> resu
 		--reference artifacts/kws_reference.npy \
 		--tolerance-basis artifacts/kws_tolerance_justification.json --out results_kws_host
 
+kws-logits: ## Issue #3 Stage 1 (after make kws): softmax-stripped DS-CNN, logits reference + tolerance, RKNN
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/prepare_kws.py --stage logits \
+		> conversion_logs/prepare_kws_logits.log 2>&1 || { tail -n 30 conversion_logs/prepare_kws_logits.log; exit 1; }
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/convert_rknn.py \
+		--model artifacts/kws_ref_model_logits.onnx --output artifacts/kws_logits_rk3576.rknn \
+		> conversion_logs/convert_kws_logits.log 2>&1 || { tail -n 30 conversion_logs/convert_kws_logits.log; exit 1; }
+	tail -n 6 conversion_logs/convert_kws_logits.log
+
+kws-logits-host: ## Issue #3 Stage 1 host gate: ORT logits vs stored reference logits -> results_kws_logits_host/
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/benchmark.py --backend ort \
+		--model artifacts/kws_ref_model_logits.onnx --input artifacts/kws_input.npy \
+		--reference artifacts/kws_reference_logits.npy \
+		--tolerance-basis artifacts/kws_logits_tolerance_justification.json --out results_kws_logits_host
+
 rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2) for the board -> artifacts/
 	./scripts/build_rknn_benchmark.sh
 
 clean:
-	rm -rf artifacts results results_repeat results_kws_host conversion_logs
+	rm -rf artifacts results results_repeat results_kws_host results_kws_logits_host conversion_logs

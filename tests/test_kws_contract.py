@@ -9,7 +9,7 @@ import numpy as np
 
 from benchmark import ORT_DEFAULT_ATOL
 from prepare_kws import (COEFFS, FRAMES, LABELS, canonical_names, cross_check, dequantize,
-                         label_of, nhwc_to_nchw, parse_int8_sample)
+                         label_of, nhwc_to_nchw, parse_int8_sample, strip_softmax)
 
 
 def c_source(rows):
@@ -116,6 +116,51 @@ class TestCrossCheck(unittest.TestCase):
     def test_rejects_size_mismatch(self):
         with self.assertRaisesRegex(SystemExit, 'elements'):
             cross_check(self.TF[:3], self.TF)
+
+
+class TestStripSoftmax(unittest.TestCase):
+    """Stage 1: the stripped model must be the original minus exactly its
+    trailing Softmax, with the logits as the sole, renamed output."""
+    @staticmethod
+    def model(axis=None, consumed=False, op='Softmax'):
+        from onnx import TensorProto, helper, numpy_helper
+        attrs = {} if axis is None else {'axis': axis}
+        nodes = [helper.make_node('Gemm', ['x', 'w', 'b'], ['gemm_out'], name='gemm'),
+                 helper.make_node(op, ['gemm_out'], ['dense'], name='sm', **attrs)]
+        if consumed:
+            nodes.append(helper.make_node('Relu', ['dense'], ['unused']))
+        g = helper.make_graph(
+            nodes, 'g', [helper.make_tensor_value_info('x', TensorProto.FLOAT, [1, 4])],
+            [helper.make_tensor_value_info('dense', TensorProto.FLOAT, [1, 3])],
+            [numpy_helper.from_array(np.arange(12, dtype=np.float32).reshape(4, 3), 'w'),
+             numpy_helper.from_array(np.ones(3, np.float32), 'b')])
+        return helper.make_model(g, opset_imports=[helper.make_opsetid('', 13)])
+
+    def test_removes_only_the_softmax(self):
+        import onnx
+        m = strip_softmax(self.model())
+        onnx.checker.check_model(m)
+        self.assertEqual([n.op_type for n in m.graph.node], ['Gemm'])
+        self.assertEqual(list(m.graph.node[0].output), ['logits'])
+        self.assertEqual([o.name for o in m.graph.output], ['logits'])
+        self.assertEqual([t.name for t in m.graph.initializer], ['w', 'b'])
+
+    def test_stripped_output_is_the_softmax_input(self):
+        import onnxruntime as ort
+        x = np.array([[0.5, -1.0, 2.0, 0.25]], np.float32)
+        full = ort.InferenceSession(self.model().SerializeToString()).run(None, {'x': x})[0]
+        z = ort.InferenceSession(strip_softmax(self.model()).SerializeToString()).run(None, {'x': x})[0]
+        e = np.exp(z - z.max())
+        self.assertTrue(np.allclose(e / e.sum(), full, atol=1e-7, rtol=0))
+
+    def test_explicit_last_axis_accepted(self):
+        for axis in (1, -1):
+            self.assertEqual(len(strip_softmax(self.model(axis=axis)).graph.node), 1)
+
+    def test_rejects_other_graphs(self):
+        for kwargs in ({'axis': 0}, {'consumed': True}, {'op': 'Sigmoid'}):
+            with self.assertRaises(ValueError):
+                strip_softmax(self.model(**kwargs))
 
 
 if __name__ == '__main__':

@@ -39,6 +39,8 @@ def main():
     p.add_argument('--rtol', type=float, required=True)
     p.add_argument('--core-mask', choices=list(benchmark.RknnBackend.CORE_MASKS), default='0')
     p.add_argument('--calls', type=int, default=5)
+    p.add_argument('--record-outputs', action='store_true',
+                   help='store each call\'s flattened output vector in the report')
     p.add_argument('--out', required=True)
     a = p.parse_args()
     x = np.load(a.input, allow_pickle=False).astype(np.float32)
@@ -49,7 +51,8 @@ def main():
         for _ in range(a.calls):
             flat = np.asarray(backend.infer(x), dtype=np.float32).reshape(-1)
             calls.append({**benchmark.evaluate(flat, ref, a.atol, a.rtol),
-                          **(class_agreement(flat, ref) if flat.size == ref.size else {})})
+                          **(class_agreement(flat, ref) if flat.size == ref.size else {}),
+                          **({'output': flat.tolist()} if a.record_outputs else {})})
     finally:
         backend.close()
     report = {'model_sha256': benchmark.sha(a.model), 'input_sha256': benchmark.sha(a.input),
