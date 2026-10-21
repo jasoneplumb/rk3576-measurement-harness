@@ -15,6 +15,24 @@ Stage 1 replaces the contract. This document is committed in two steps:
 2. **Board outcome** (appended afterwards). If a contract fails, that is a
    finding to report. It is not a reason to tune the contract.
 
+**Result (2026-10-21):** pre-registration commit `f07323d`, pushed before the
+board run.
+- **Contract L PASSED.** All 1200 timed samples over two invocations, plus
+  5 untimed probe calls, came in at a deterministic max_abs_error of
+  **1.087e-2** against atol 0.05. Top-1 is "on", and top-5 matches the
+  reference exactly.
+- **Contract P holds** on a fresh probe of the Stage 0 artifact. This is a
+  retrodiction, as stated before the run.
+- **fp16 output stage documented:** the 2⁻¹⁴ floor applies to every class
+  below the minimum normal, including four that fp16 subnormals could
+  represent. The peak sits one step below its round-to-nearest value of 1.0.
+  Both hold whether the comparison uses the fp32 reference or the board's
+  own logits.
+- **Timing:** the stripped model's calls were faster than the same-session
+  Stage 0 control by **150–187 µs**. Run medians were 1110–1130 µs vs
+  1280–1298 µs, with the pre-registered all-below rule met. This is
+  host-observed synchronous call wall time.
+
 ## Pre-registration
 
 ### Contract L (decisive): logits level, softmax removed from the model
@@ -178,4 +196,182 @@ and the fp16 description.
 
 ## Board outcome
 
-*Pending: appended after the board run.*
+Run 2026-10-21 04:49:32–04:49:42 UTC on the exclusive board (`pgrep` empty,
+load average 0.00 at start). The sequence was probe → logits → control →
+logits repeat → softmax probe, detached via `nohup`. Every summary and probe
+records:
+- `runtime_library` `/usr/lib/librknnrt.so`, SHA256
+  `d31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8`
+  (2.3.2);
+- the pre-registered model, input, and reference SHA256s;
+- for the logits runs, the embedded justification `928aa1ab…e0df`.
+
+`scripts/recompute_summary.py` reproduced every statistic of all three result
+directories from the raw JSONL (PASS).
+
+### Contract L: passed
+
+| Class | Reference (ORT fp32) | Simulator | Board | Board − reference |
+|---|---|---|---|---|
+| down | −3.99716 | −3.99219 | −3.99219 | +0.00497 |
+| go | −8.20419 | −8.20312 | −8.20312 | +0.00107 |
+| left | −11.57974 | −11.57031 | −11.57031 | +0.00942 |
+| no | −12.96913 | −12.96094 | −12.96094 | +0.00820 |
+| off | 1.12562 | 1.12402 | **1.12500** | −0.00062 |
+| **on** (top-1) | 11.26372 | 11.25781 | 11.25781 | −0.00591 |
+| right | −8.70967 | −8.70312 | −8.70312 | +0.00654 |
+| stop | −10.54471 | −10.53906 | −10.53906 | +0.00565 |
+| up | −3.95239 | −3.95117 | **−3.94922** | +0.00318 |
+| yes | −11.40661 | −11.39844 | −11.39844 | +0.00817 |
+| silence | −15.24524 | −15.23438 | −15.23438 | **+0.01087** |
+| unknown | −0.11397 | −0.11273 | **−0.11194** | +0.00203 |
+
+- **Agreement:** max_abs_error was 1.0869e-2 in every one of the 1200 timed
+  samples and 5 probe calls. That is 0.22× atol. All outputs were finite,
+  and the shape/dtype was `[1, 12]` float32 after the runtime's conversion.
+  Every call returned the same vector, and every value is fp16-representable.
+  Top-5 is `[on, off, unknown, up, down]`, identical to the reference.
+- **Board vs simulator:** the board matched the simulator bit for bit on
+  9 of 12 logits. It differs on "off" (+1 fp16 ULP), "up" (+1 ULP), and
+  "unknown" (+7.9e-4, or 13 ULPs at that small magnitude). The worst-case
+  element is "silence" in both, so here the board's max deviation equals the
+  simulator's.
+  - Unlike Stage 0, the board stayed within the simulator's scale.
+  - It is still one input. It does not show that the simulator bounds the
+    board.
+- **Host-side softmax** (float64) of the board logits reproduces every
+  reference probability within **1.69% relative**, against the analytic
+  10.5% implied by contract L. That includes the 3.1e-12 "silence" class,
+  which the fp16 softmax output reports as 6.1e-5, 2×10⁷ times too large.
+  Absolute error is 2.8e-7.
+
+### Contract P (retrodiction): holds
+
+The fresh 5-call probe of the Stage 0 artifact (`b6dd92fb…92c3`) returned
+the Stage 0 vector exactly in every call: peak 1 − 2⁻¹¹, all others 2⁻¹⁴.
+- max_abs_error is 4.368e-4.
+- Max error/bound is 0.9999999, from the floored classes, which sit just
+  under 2⁻¹⁴ by construction. The peak's ratio is 0.89.
+- The same output across two board sessions is consistent with a
+  deterministic output stage.
+- As pre-registered, this pass is not independent evidence: the vector had
+  been seen before P was written.
+
+### fp16 behavior of the output stage (documented)
+
+`describe_fp16_softmax()` was evaluated against the fp32 reference **and**
+against float64 softmax of the board's own logits. Both comparisons give
+identical counts:
+
+| Property | Observation |
+|---|---|
+| Classes whose probability is below the fp16 minimum normal (2⁻¹⁴) | 11 of 12 |
+| ...output as exactly 2⁻¹⁴ | **11 of 11**. Not flushed to zero, no subnormal outputs |
+| ...that fp16 subnormals could have represented (≥ 2⁻²⁴) | 4 ("down", "up", "off", "unknown"). The output stage floored them anyway |
+| Peak probability (board logits → float64 softmax) | 0.9999482. Round-to-nearest fp16 gives 1.0 |
+| Peak output | 0.99951171875 = 1 − 2⁻¹¹: **one fp16 step below** the round-to-nearest value (the step below 1.0 is 2⁻¹¹, the step above is 2⁻¹⁰) |
+| Output sum | 1.00018 = 1 − 2⁻¹¹ + 11·2⁻¹⁴ |
+
+- The softmax input (the board's logits) is accurate to 1.1e-2, and its
+  host softmax is accurate to 1.7% relative. The fp16 softmax output loses
+  this in two ways:
+  - **min-normal floor:** every probability under 6.1e-5 is reported as
+    6.1e-5;
+  - **near-1.0 resolution:** the peak is quantized to a 4.9e-4 grid and
+    lands one step low.
+- This supports Stage 0's hedged interpretation, now with the pre-softmax
+  values observed: the error is in how the fp16 softmax represents its
+  output, not upstream of it.
+- *How* the op produces the peak (an approximate reciprocal, rounding toward
+  zero, or the floored terms inflating the normalizer) is **not**
+  identified. The output-only observation cannot separate these
+  explanations.
+
+### Timing (board, per run; µs)
+
+| Invocation | Model | Run | inference median | inference p95 | inference max | total median | preprocess median | postprocess median |
+|---|---|---|---|---|---|---|---|---|
+| A | stripped (logits) | 0 | 1129.8 | 1224.2 | 1599.9 | 1201.2 | 29.5 | 39.7 |
+| A | stripped (logits) | 1 | 1123.9 | 1233.5 | 1585.2 | 1191.4 | 28.4 | 39.7 |
+| A | stripped (logits) | 2 | 1114.2 | 1230.7 | 1644.3 | 1179.8 | 27.6 | 39.6 |
+| B | Stage 0 control (softmax) | 0 | 1279.8 | 1407.3 | 3804.0 | 1343.7 | 26.9 | 39.3 |
+| B | Stage 0 control (softmax) | 1 | 1297.6 | 1435.6 | 4099.0 | 1367.3 | 29.2 | 39.5 |
+| B | Stage 0 control (softmax) | 2 | 1289.5 | 1459.7 | 1881.7 | 1354.9 | 27.1 | 39.1 |
+| A (repeat) | stripped (logits) | 0 | 1110.2 | 1191.3 | 1554.2 | 1177.2 | 29.4 | 39.0 |
+| A (repeat) | stripped (logits) | 1 | 1111.6 | 1217.8 | 1636.2 | 1180.2 | 29.7 | 38.9 |
+| A (repeat) | stripped (logits) | 2 | 1115.4 | 1244.0 | 1717.8 | 1185.2 | 29.7 | 39.2 |
+
+- **Spread within each model:** the stripped model's run medians span
+  1110.2–1129.8 µs (19.6 µs, across both invocations). The control's span
+  1279.8–1297.6 µs (17.8 µs).
+- **Attribution rule met:** all six stripped run medians lie below all three
+  control medians. The gap between run medians is 150.0–187.4 µs, about 13%
+  of the control's call time.
+- **Control vs Stage 0:** the control re-measured the identical Stage 0
+  artifact and failed its Stage 0 contract again, as expected: 600/600
+  samples at 4.368e-4. Its medians sit 7–78 µs below Stage 0's recorded
+  pair (1304.5–1357.5 µs) but inside the four-invocation envelope
+  (1142–1358 µs). This is invocation-level variation again.
+- **Interpretation (hedged):**
+  - The A–B–A order brackets the control with the stripped model, so a
+    drift during the session is unlikely to explain a gap that appears
+    in both directions.
+  - The ~170 µs is consistent with the cost of the removed `exSoftmax13`
+    operator: its NPU dispatch and the fp16 output handling around it.
+  - It is a difference in **synchronous call wall time**, not a measurement
+    of NPU softmax execution time, which was not observed.
+  - The two RKNN files also come from different builds, so a build-level
+    difference is not excluded.
+- **Outliers:** the control's runs 0–1 contain 3.8 ms and 4.1 ms maxima,
+  whose cause was not observed.
+- **Comparison with the small CNN:** the stripped DS-CNN's medians now sit
+  at the level of the 70 KB small CNN (1125–1160 µs,
+  `docs/results-board-baseline.md`). This is consistent with per-call
+  overhead dominating. It is not a device-side comparison.
+
+### Claims (hedged)
+
+1. With the softmax evaluated host-side, the rk3576 NPU's fp16 execution of
+   the MLPerf Tiny DS-CNN meets a contract fixed before the run:
+   - logits within 0.05 absolute of the fp32 reference (observed 1.09e-2,
+     deterministic);
+   - every probability within 1.7% relative after a float64 host softmax.
+
+   This is one input with an unknown ground-truth label, and no accuracy
+   claim follows.
+2. Stage 0's failure is localized to the fp16 softmax output representation:
+   a min-normal floor plus near-1.0 quantization one step low. It is not
+   upstream computation. This is now observed, not inferred.
+3. On this board and day, removing the softmax op shortened the synchronous
+   call by ~150–190 µs. This is host-observed wall time, not NPU time.
+
+### NOT measured
+
+- **Energy at every boundary** (inference, subsystem, whole device). No proxy
+  or estimate is given.
+- NPU execution time, device-side timestamps, the accepted core mask, and
+  per-op device timing (including the softmax op's own cost).
+- CPU frequency, thread placement, memory bandwidth, run-time memory
+  footprint, and thermal state.
+- Inputs other than the stored sample. Contract P has no independent test
+  yet (that needs Stage 2's corpus). Detection accuracy, and every audio,
+  feature, or streaming stage, are also not measured.
+- Whether the three stripped RKNN builds share an identical weight payload.
+
+### Provenance
+
+- **Board summaries** record `git_commit` 7892488 with `git_dirty=true`,
+  because the board copy is synced by file copy, not checked out. Only
+  `scripts/probe_output.py` was replaced (MD5 `3fa60de1…948b`, this
+  branch). `benchmark.py` (`cb38f5c2…6ed8`) and `recompute_summary.py`
+  (`838c8a8f…7d1d`) were unchanged.
+- **Analysis:** `scripts/fp16_output_stage.py` ran in `rkbase` and
+  re-evaluated contract L from the recorded logits against the justified
+  atol/rtol. It did not trust the probe's own flag.
+- **Raw evidence stays local and uncommitted:**
+  - `results_board_kws_logits{,_repeat}/` and `results_board_kws_control/`;
+  - `results_board_kws_{logits,softmax}_probe.json` and
+    `results_board_kws_stage1_run.log`;
+  - the run script, kept as `results_board_kws_logits/stage1_board.sh`;
+  - `results_kws_stage1_analysis.json`, `results_kws_logits_host/`, and
+    `conversion_logs/{prepare_kws_logits,convert_kws_logits}.log`.

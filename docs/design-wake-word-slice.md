@@ -137,6 +137,22 @@ constrains only the peak and the two runner-up classes. The board run then
 exposed a sharper problem with the output itself. The contract design is
 revisited in Stage 1, never by widening this tolerance.
 
+**Stage 1 contract (done, `docs/results-kws-stage1.md`).** Stage 1 kept the
+Stage 0 tolerance as failed and pre-registered two new contracts before its
+board run.
+- **Contract L (decisive):** compares at the logits level, with the softmax
+  removed from the model (`prepare_kws.py --stage logits`) and evaluated
+  host-side in float64.
+  - The tolerance scale is max(simulator deviation, fp16 output rounding
+    floor), giving atol = 0.05 and rtol = 0.
+  - Every reference logit exceeds atol, so the check constrains all 12
+    outputs.
+  - L implies a 10.5% relative bound on every host-softmax probability.
+- **Contract P:** an analytic fp16 output model for the softmax variant,
+  |out − p| ≤ max(2⁻¹⁴, ulp₁₆(p)). It is a retrodiction on this input.
+- **Board outcome:** L passed (1.09e-2 deterministic, host-softmax
+  probabilities within 1.7% relative), and P holds.
+
 ## Out of scope for this slice (issue stubs to file later)
 
 Each item is a separate issue when its stage starts. None is started here.
@@ -172,9 +188,9 @@ No energy figure, estimate, or proxy is reported anywhere in this slice.
 
 | Stage | Scope | Decisive measurement |
 |---|---|---|
-| **0 (this PR)** | Model-only DS-CNN through the existing pathway, one stored input | Board inference-call wall-time distribution (3 runs + 1 repeat invocation) and the output checked against the contract fixed beforehand |
-| 1 | Correctness contract that fits the NPU's fp16 output (from the Stage 0 finding): logits-level comparison (softmax removed or evaluated host-side) and/or an analytically derived fp16 floor, **fixed before its board run** | Board output within the new contract on the stored input; documented fp16 behavior of the output stage (min-normal floor, near-1.0 resolution) |
-| 2 | Fixed corpus: MLPerf Tiny's `kws01` test-file list (Speech Commands v2 test split), features generated once, SHA256-pinned; fp32 and i8 RKNN variants | Top-1 accuracy, host fp32 vs board, on the identical corpus, with a binomial confidence interval; per-class confusion |
+| **0 (done, #26)** | Model-only DS-CNN through the existing pathway, one stored input | Board inference-call wall-time distribution (3 runs + 1 repeat invocation) and the output checked against the contract fixed beforehand |
+| **1 (done)** | Correctness contract that fits the NPU's fp16 output (from the Stage 0 finding): logits-level comparison (softmax removed or evaluated host-side) and/or an analytically derived fp16 floor, **fixed before its board run** | Board output within the new contract on the stored input; documented fp16 behavior of the output stage (min-normal floor, near-1.0 resolution). **Result:** logits contract passed (1.09e-2 vs atol 0.05, all 1200 samples). The floor applies to all 11 sub-normal classes, and the peak lands one step below 1.0. Without softmax the call is ~150–190 µs faster (host-observed). See `docs/results-kws-stage1.md` |
+| 2 | Fixed corpus: MLPerf Tiny's `kws01` test-file list (Speech Commands v2 test split), features generated once, SHA256-pinned; fp32 and i8 RKNN variants. Correctness uses Stage 1's contract L per clip; contract P gets its first independent test | Top-1 accuracy, host fp32 vs board, on the identical corpus, with a binomial confidence interval; per-class confusion |
 | 3 | On-board feature extraction (MFCC from pinned WAV clips) as a timed stage | Per-stage latency split (feature extraction vs inference call); features equivalent to the TensorFlow pipeline within a justified tolerance |
 | 4 | Deterministic-playback streaming pipeline: file-fed ring buffer, sliding window, detection logic; corpus concatenated from positives, negatives, silence, and noise | Detection latency distribution (event onset → decision, one defined timestamp domain), missed detections, false activations per hour |
 | 4b | Live microphone acquisition replacing playback (stub 1) | Acquisition-to-decision latency, and the difference from Stage 4 on a played-back reference signal |
