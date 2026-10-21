@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-10-21
+
+Multi-core NPU concurrency characterized: the RK3576's two NPU cores run
+concurrently when the host path does not serialize them.
+
 ### Added
 - NPU core-mask selection (`benchmark.py --core-mask {auto,0,1,0_1}`) with
   requested-mask provenance; G0 finding recorded: the runtime silently
@@ -133,7 +138,8 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.1.0...v0.2.0
