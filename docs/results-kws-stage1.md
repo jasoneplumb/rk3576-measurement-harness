@@ -22,7 +22,9 @@ board run.
   **1.087e-2** against atol 0.05. Top-1 is "on", and top-5 matches the
   reference exactly.
 - **Contract P holds** on a fresh probe of the Stage 0 artifact. This is a
-  retrodiction, as stated before the run.
+  retrodiction, as stated before the run. Its first independent test, on
+  the Stage 2 corpus, **failed** (349/1000 clips). The 2⁻¹⁴ floor described
+  below holds only for saturated outputs (`docs/results-kws-stage2.md`).
 - **fp16 output stage documented:** the 2⁻¹⁴ floor applies to every class
   below the minimum normal, including four that fp16 subnormals could
   represent. The peak sits one step below its round-to-nearest value of 1.0.

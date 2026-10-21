@@ -81,7 +81,11 @@ analytic floor on the scale. The KWS Stage 1 logits contract passes the fp16
 output tensor's own rounding floor (`scripts/fp16_output_stage.py`), so a
 lucky simulator cannot set a tolerance tighter than the output format can
 represent. Saturated softmax outputs are compared at the logits level, with
-the softmax evaluated host-side (`docs/results-kws-stage1.md`).
+the softmax evaluated host-side (`docs/results-kws-stage1.md`). KWS Stage 2
+applies the same derivation per clip over a fixed 1000-clip corpus. It reports
+accuracy as k/n with a Wilson 95% interval. A host/board difference is claimed
+only from an exact McNemar test on the paired clips, never from a gap between
+two point estimates (`docs/results-kws-stage2.md`).
 
 ## Output validation
 

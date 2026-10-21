@@ -153,6 +153,19 @@ board run.
 - **Board outcome:** L passed (1.09e-2 deterministic, host-softmax
   probabilities within 1.7% relative), and P holds.
 
+**Stage 2 (done, `docs/results-kws-stage2.md`).** Both contracts were
+applied per clip to the 1000-clip kws01 corpus, before its board run.
+- **Contract L:** Stage 1's derivation applied per clip. It **passed** on
+  all 1000 clips and every call, at worst 0.57 of atol_i.
+- **Contract P failed** its first independent test: 349/1000 clips.
+  - P bounds the output representation only, so it omits the upstream fp16
+    logit error.
+  - Its Stage 1 pass came from a saturated input.
+  - The 2⁻¹⁴ floor turned out to be specific to saturated clips; the others
+    emit fp16 subnormals.
+- **Accuracy:** host fp32 and board fp16 classify every clip identically,
+  at 91.9%.
+
 ## Out of scope for this slice (issue stubs to file later)
 
 Each item is a separate issue when its stage starts. None is started here.
@@ -190,7 +203,7 @@ No energy figure, estimate, or proxy is reported anywhere in this slice.
 |---|---|---|
 | **0 (done, #26)** | Model-only DS-CNN through the existing pathway, one stored input | Board inference-call wall-time distribution (3 runs + 1 repeat invocation) and the output checked against the contract fixed beforehand |
 | **1 (done)** | Correctness contract that fits the NPU's fp16 output (from the Stage 0 finding): logits-level comparison (softmax removed or evaluated host-side) and/or an analytically derived fp16 floor, **fixed before its board run** | Board output within the new contract on the stored input; documented fp16 behavior of the output stage (min-normal floor, near-1.0 resolution). **Result:** logits contract passed (1.09e-2 vs atol 0.05, all 1200 samples). The floor applies to all 11 sub-normal classes, and the peak lands one step below 1.0. Without softmax the call is ~150–190 µs faster (host-observed). See `docs/results-kws-stage1.md` |
-| 2 | Fixed corpus: MLPerf Tiny's `kws01` test-file list (Speech Commands v2 test split), features generated once, SHA256-pinned; fp32 and i8 RKNN variants. Correctness uses Stage 1's contract L per clip; contract P gets its first independent test | Top-1 accuracy, host fp32 vs board, on the identical corpus, with a binomial confidence interval; per-class confusion |
+| **2 (done)** | Fixed corpus: MLPerf Tiny's `kws01` test-file list (Speech Commands v2 test split), features generated once, SHA256-pinned; fp32 and i8 RKNN variants. Correctness uses Stage 1's contract L per clip; contract P gets its first independent test | Top-1 accuracy, host fp32 vs board, on the identical corpus, with a binomial confidence interval; per-class confusion. **Result:** host fp32 and board fp16 both 919/1000 (Wilson 95% [90.0, 93.4]%), identical top-1 on every clip; board int8 914/1000 [89.5, 93.0]%, 993/1000 agreement, not different from host (exact McNemar p = 0.0625). Contract L passed on all 1000 clips; contract P failed its independent test (349/1000 clips), because it omits the upstream fp16 logit error. See `docs/results-kws-stage2.md` |
 | 3 | On-board feature extraction (MFCC from pinned WAV clips) as a timed stage | Per-stage latency split (feature extraction vs inference call); features equivalent to the TensorFlow pipeline within a justified tolerance |
 | 4 | Deterministic-playback streaming pipeline: file-fed ring buffer, sliding window, detection logic; corpus concatenated from positives, negatives, silence, and noise | Detection latency distribution (event onset → decision, one defined timestamp domain), missed detections, false activations per hour |
 | 4b | Live microphone acquisition replacing playback (stub 1) | Acquisition-to-decision latency, and the difference from Stage 4 on a played-back reference signal |
