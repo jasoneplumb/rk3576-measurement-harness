@@ -14,6 +14,9 @@ Not the board; two stages in two containers:
       them against upstream's published int8 kws01 bins. Draws an int8
       calibration set from the TRAIN split (never the test split). Writes
       everything under artifacts/kws_corpus/ with a SHA256 manifest.
+  --stage clips      rkbase (Stage 3; no TensorFlow, test archive only)
+      Rebuilds only the kws01 clip list and WAVs, and refuses any result
+      that differs from Stage 2's recorded clip-list and WAV SHA256s.
 
 The kws01 list exists upstream only as y_labels.csv (index + label); the
 EEMBC bins are int8, already quantized for the int8 model. The order rebuild
@@ -22,17 +25,17 @@ is therefore verified twice: by all 1000 labels, and by the bins.
 import argparse
 import csv
 import hashlib
-import io
 import json
 import os
 import re
 import tarfile
-import wave
 from pathlib import Path
 
 import numpy as np
 
 from benchmark import sha
+from mfcc import (LOG_OFFSET, LOWER_HZ, MEL_BINS, SAMPLE_RATE, SHIFT_OFFSET, SHIFT_PADDING, STRIDE_SAMPLES,
+                  UPPER_HZ, WINDOW_SAMPLES, decode_wav)
 from prepare_kws import COEFFS, FRAMES, LABELS, MLPERF_TINY_COMMIT, SRC, nhwc_to_nchw
 
 # TFDS speech_commands (builder 0.0.3) download pins, from
@@ -63,12 +66,6 @@ TFDS_SALT, TFDS_SHARDS, TFDS_CYCLE, TFDS_BLOCK = 'test', 4, 16, 16
 WORDS, SILENCE, UNKNOWN, BACKGROUND = LABELS[:10], '_silence_', '_unknown_', '_background_noise_'
 TFDS_VALIDATION_EXTRA = f'{BACKGROUND}/running_tap.wav'  # TFDS moves it into validation
 
-# get_dataset.py (MFCC branch) with kws_util.py defaults
-SAMPLE_RATE = 16000
-WINDOW_SAMPLES, STRIDE_SAMPLES = 480, 320     # 30 ms / 20 ms
-MEL_BINS, LOWER_HZ, UPPER_HZ, LOG_OFFSET = 40, 20.0, 4000.0, 1e-6
-SHIFT_PADDING, SHIFT_OFFSET = 2, 2            # get_dataset's fixed (non-training) time shift
-
 # int8 calibration (variant b): TRAIN split only; 10 clips per class and
 # seed 2, as upstream mk_cal_set.py does for its validation-split set
 CALIBRATION_PER_CLASS, CALIBRATION_SEED = 10, 2
@@ -82,6 +79,9 @@ CAL_DATASET = CORPUS / 'calibration_dataset.txt'
 CAL_CLIPS = CORPUS / 'calibration_clips.csv'
 MANIFEST = CORPUS / 'kws_corpus_manifest.json'
 EXPORT_MANIFEST = Path('artifacts/kws_export.json')
+# Stage 2's recorded outputs (docs/results-kws-stage2.md); Stage 3 rebuilds the clips to these
+STAGE2_PINS = {'clips_sha256': '59f99a0330ec5b6dacd3a47a3959c267697b71dbc02ef0860a91cdb2629dd889',
+               'wav_list_sha256': '56447c944d0cd2af8e8d5a151b961c0e7bb2f8b25d5f55133c3b7057e1691f74'}
 
 Y_LABEL_ROW = re.compile(r'tst_(\d{6})_([A-Za-z]+)_(\d+)\.bin')
 
@@ -165,14 +165,6 @@ def tfds_read_order(keys, salt=TFDS_SALT, shards=TFDS_SHARDS):
     return [written[i] for i in interleave_order(len(written), shards)]
 
 
-def decode_wav(data):
-    """16 kHz mono 16-bit PCM WAV bytes -> int16 samples; refuses anything else."""
-    with wave.open(io.BytesIO(data)) as w:
-        if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (1, 2, SAMPLE_RATE):
-            raise ValueError(f'expected mono 16-bit {SAMPLE_RATE} Hz, got {w.getparams()}')
-        return np.frombuffer(w.readframes(w.getnframes()), '<i2').astype(np.int16)
-
-
 def train_split(wavs, validation, testing):
     """TFDS train split membership: every archive WAV in neither list, with
     running_tap.wav moved to validation. Paths are normalized first."""
@@ -240,11 +232,11 @@ def check_archive(name):
     return path
 
 
-def fetch():
+def fetch(names=tuple(ARCHIVES)):
     import urllib.request
     ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    for name, (url, _, _) in ARCHIVES.items():
-        path = ARCHIVE_DIR / name
+    for name in names:
+        url, path = ARCHIVES[name][0], ARCHIVE_DIR / name
         if not path.exists():
             part = path.with_suffix('.part')
             with urllib.request.urlopen(url, timeout=120) as r, open(part, 'wb') as f:
@@ -255,14 +247,17 @@ def fetch():
         print(f'PASS: {path} matches the TFDS pin')
 
 
-def mfcc_fn():
+def mfcc_fn(dtype='float32'):
     """get_dataset.get_preprocess_audio_func, MFCC branch, is_training=False,
-    as a graph function (upstream runs it inside tf.data.map)."""
+    as a graph function (upstream runs it inside tf.data.map). Upstream's
+    pipeline is float32; float64 runs the same ops at double precision
+    (Stage 3's feature-tolerance scale, pipeline_eval.py)."""
     import tensorflow as tf
+    dtype = tf.as_dtype(dtype)
 
     @tf.function(input_signature=[tf.TensorSpec([None], tf.int16)])
     def mfcc(audio):
-        wav = tf.cast(audio, tf.float32)
+        wav = tf.cast(audio, dtype)
         wav = wav / tf.reduce_max(wav)   # upstream: max, not max |.|
         wav = tf.pad(wav, [[0, SAMPLE_RATE - tf.shape(wav)[-1]]])
         wav = tf.slice(tf.pad(wav, [[SHIFT_PADDING, SHIFT_PADDING]]), [SHIFT_OFFSET], [SAMPLE_RATE])
@@ -270,17 +265,19 @@ def mfcc_fn():
                                fft_length=None, window_fn=tf.signal.hann_window)
         spectrograms = tf.abs(stfts)
         mel_matrix = tf.signal.linear_to_mel_weight_matrix(MEL_BINS, stfts.shape[-1], SAMPLE_RATE,
-                                                           LOWER_HZ, UPPER_HZ)
+                                                           LOWER_HZ, UPPER_HZ, dtype=dtype)
         mel = tf.tensordot(spectrograms, mel_matrix, 1)
         log_mel = tf.math.log(mel + LOG_OFFSET)
         mfccs = tf.signal.mfccs_from_log_mel_spectrograms(log_mel)[..., :COEFFS]
         return tf.reshape(mfccs, [FRAMES, COEFFS, 1])
 
     def run(samples):
-        x = mfcc(tf.constant(samples)).numpy().astype(np.float32).reshape(1, FRAMES, COEFFS, 1)
+        x = mfcc(tf.constant(samples)).numpy()
         if not np.isfinite(x).all():
             raise SystemExit('FAIL: non-finite MFCC features')
-        return nhwc_to_nchw(x)
+        if dtype == tf.float64:
+            return np.ascontiguousarray(x.reshape(1, FRAMES, COEFFS, 1).transpose(0, 3, 1, 2))
+        return nhwc_to_nchw(x.astype(np.float32).reshape(1, FRAMES, COEFFS, 1))
     return run
 
 
@@ -297,7 +294,11 @@ def read_members(archive, wanted):
     return out
 
 
-def test_corpus(mfcc, scale, zero_point):
+def kws01_clips():
+    """The kws01 list rebuilt from the test archive: the first 1000 clips of
+    TFDS's test read order, labels checked against upstream row for row.
+    Writes their WAVs and the clip list; returns (kws01 rows, clip rows,
+    decoded samples, WAVs in the archive). Needs no TensorFlow."""
     if sha(KWS01_LABELS) != KWS01_LABELS_SHA256:
         raise SystemExit(f'FAIL: {KWS01_LABELS} SHA256 does not match the pin')
     kws01 = parse_y_labels(KWS01_LABELS.read_text())
@@ -315,34 +316,42 @@ def test_corpus(mfcc, scale, zero_point):
                          f'rows (first {mismatched[:5]})')
     data = read_members(archive, {paths[k] for k in order})
 
-    names = [n for n, _ in kws01]
-    bins_files = [EEMBC_BINS / n for n in names]
-    if digest(bins_files) != EEMBC_BINS_SHA256:
-        raise SystemExit(f'FAIL: {EEMBC_BINS} bins do not match the pinned digest')
-    bins_q = np.stack([np.frombuffer(p.read_bytes(), np.int8) for p in bins_files])
-
     WAV_DIR.mkdir(parents=True, exist_ok=True)
-    features, rows = [], []
+    rows, decoded = [], []
     for i, key in enumerate(order):
         raw = data[paths[key]]
         samples = decode_wav(raw)
         if len(samples) > SAMPLE_RATE:
             raise SystemExit(f'FAIL: {key} is longer than {SAMPLE_RATE} samples')
         (WAV_DIR / key).write_bytes(raw)
-        features.append(mfcc(samples))
+        decoded.append(samples)
         rows.append({'index': i, 'clip_id': key, 'archive_path': paths[key], 'label': labels[i],
-                     'label_name': LABELS[labels[i]], 'kws01_name': names[i], 'samples': len(samples),
+                     'label_name': LABELS[labels[i]], 'kws01_name': kws01[i][0], 'samples': len(samples),
                      'wav_sha256': hashlib.sha256(raw).hexdigest()})
-    x = np.concatenate(features).astype(np.float32)
-    np.save(FEATURES, x)
     with open(CLIPS, 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
+    return kws01, rows, decoded, len(paths)
+
+
+def wav_list_sha256(rows):
+    return hashlib.sha256(''.join(r['wav_sha256'] + '\n' for r in rows).encode()).hexdigest()
+
+
+def test_corpus(mfcc, scale, zero_point):
+    kws01, rows, decoded, archive_wavs = kws01_clips()
+    labels = [r['label'] for r in rows]
+    bins_files = [EEMBC_BINS / n for n, _ in kws01]
+    if digest(bins_files) != EEMBC_BINS_SHA256:
+        raise SystemExit(f'FAIL: {EEMBC_BINS} bins do not match the pinned digest')
+    bins_q = np.stack([np.frombuffer(p.read_bytes(), np.int8) for p in bins_files])
+    x = np.concatenate([mfcc(s) for s in decoded]).astype(np.float32)
+    np.save(FEATURES, x)
     # NCHW (n,1,49,10) and upstream's NHWC (1,49,10,1) bins share element order
     return {'kws01_labels': {'upstream': f'mlcommons/tiny@{MLPERF_TINY_COMMIT}:benchmark/{KWS01_LABELS_UPSTREAM}',
                              'sha256': KWS01_LABELS_SHA256, 'rows': len(kws01)},
-            'test_archive_wavs': len(paths),
+            'test_archive_wavs': archive_wavs,
             'tfds_read_order': {'salt': TFDS_SALT, 'shards': TFDS_SHARDS, 'interleave_cycle': TFDS_CYCLE,
                                 'interleave_block': TFDS_BLOCK, 'labels_matching_kws01': KWS01_SIZE},
             'class_counts': {LABELS[k]: labels.count(k) for k in range(len(LABELS))},
@@ -350,7 +359,7 @@ def test_corpus(mfcc, scale, zero_point):
                          'dtype': str(x.dtype), 'layout': 'NCHW', 'min': float(x.min()), 'max': float(x.max())},
             'clips': {'path': str(CLIPS), 'sha256': sha(CLIPS)},
             'wavs': {'dir': str(WAV_DIR), 'count': len(rows),
-                     'list_sha256': hashlib.sha256(''.join(r['wav_sha256'] + '\n' for r in rows).encode()).hexdigest()},
+                     'list_sha256': wav_list_sha256(rows)},
             'eembc_bins_cross_check': {
                 'source': f'eembc/energyrunner@{EEMBC_COMMIT}:datasets/kws01', 'digest_sha256': EEMBC_BINS_SHA256,
                 'quantization': {'scale': scale, 'zero_point': zero_point,
@@ -448,10 +457,21 @@ def features():
                       'manifest_sha256': sha(MANIFEST)}, indent=2))
 
 
+def clips():
+    """Stage 3 (rkbase, no TensorFlow): only the test archive's kws01 WAVs and
+    clip list, which must reproduce Stage 2's pinned clip list and WAVs."""
+    fetch([TEST_ARCHIVE])
+    _, rows, _, _ = kws01_clips()
+    got = {'clips_sha256': sha(CLIPS), 'wav_list_sha256': wav_list_sha256(rows)}
+    if got != STAGE2_PINS:
+        raise SystemExit(f'FAIL: kws01 clips {got} do not reproduce Stage 2 {STAGE2_PINS}')
+    print(json.dumps({**got, 'clips': len(rows), 'wav_dir': str(WAV_DIR)}, indent=2))
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--stage', required=True, choices=['fetch', 'features'])
-    {'fetch': fetch, 'features': features}[p.parse_args().stage]()
+    p.add_argument('--stage', required=True, choices=['fetch', 'features', 'clips'])
+    {'fetch': fetch, 'features': features, 'clips': clips}[p.parse_args().stage]()
 
 
 if __name__ == '__main__':

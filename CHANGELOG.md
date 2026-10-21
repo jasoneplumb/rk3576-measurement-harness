@@ -60,6 +60,28 @@ All notable changes to this project are documented here. The format follows
       contracts L and P per clip.
   - `simulator_tolerance.rk3576_simulator()` builds once for many
     inferences, fp16 or int8.
+- KWS Stage 3 (#3): on-board MFCC extraction as a timed stage,
+  pre-registered and pushed before the host equivalence check and the
+  board run.
+  - `scripts/mfcc.py` is upstream's MFCC front end in NumPy alone, so the
+    board venv needs no new package. It is now the single source of the
+    MFCC parameters and `decode_wav` for `kws_corpus.py`, whose TF graph
+    gained a float64 mode.
+  - `make kws-stage3-clips` rebuilds only the kws01 WAVs from the test
+    archive (`kws_corpus.py --stage clips`, no TensorFlow), checked against
+    Stage 2's clip and WAV hashes.
+  - `scripts/pipeline_eval.py` adds four modes:
+    - `tolerance`: a seeded 100-clip subset, and contract F's feature
+      tolerance (atol 0.002) from TF's own float32-vs-float64 error on the
+      900 held-out clips, with a discrimination check against wrong front
+      ends;
+    - `contract`: Stage 2's per-clip contract L for the subset;
+    - `run`: WAV decode, waveform, MFCC, inference call, and argmax,
+      timed per clip under a verified CPU affinity;
+    - `analyze`: contracts F and L per clip and the per-stage latency
+      split.
+  - `scripts/kws_stage3_board.sh` holds the board protocol: A72, A53, and
+    unpinned placements, each with an invocation and a repeat.
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
@@ -101,6 +123,21 @@ All notable changes to this project are documented here. The format follows
     the others emit fp16 subnormals.
   - The board's fp16 logits exceed the simulator's deviation on 281 clips,
     by up to 2.6×. The simulator is a scale, not a bound.
+- KWS Stage 3 board result (`docs/results-kws-stage3.md`):
+  - **Contract F passed:** 100/100 held-out clips, on all 18 board
+    extractions and 6 host extractions. The worst element was 0.07 of
+    atol 0.002. NumPy matches TF float64 to 3.7e-6.
+  - **Contract L passed** on the board-extracted features: all 1800 calls,
+    worst 0.45 atol_i.
+  - **Latency split** (pass medians):
+    - A72: MFCC 1373–1531 µs vs inference call 1140–1299 µs;
+    - A53: 2488–2550 vs 2103–2199 µs.
+    - Feature extraction is the largest stage. The CPU front end is ~60%
+      of per-clip wall time.
+  - **Placement:** every stage is 1.4–1.8× slower on A53. Unpinned is not
+    distinguished from A72.
+  - **Correction to Stage 2:** RKNNLite logs an NCHW→NHWC input conversion
+    on every call. It lies inside `inference_us` in both stages.
 
 ## [0.5.0] - 2026-10-21
 

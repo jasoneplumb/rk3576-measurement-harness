@@ -85,7 +85,14 @@ the softmax evaluated host-side (`docs/results-kws-stage1.md`). KWS Stage 2
 applies the same derivation per clip over a fixed 1000-clip corpus. It reports
 accuracy as k/n with a Wilson 95% interval. A host/board difference is claimed
 only from an exact McNemar test on the paired clips, never from a gap between
-two point estimates (`docs/results-kws-stage2.md`).
+two point estimates (`docs/results-kws-stage2.md`). KWS Stage 3 adds a
+feature-equivalence contract (F) for an on-board NumPy MFCC front end. Its
+tolerance scale is the reference pipeline's own float32 error, max |TF
+float32 − TF float64|, taken on clips held out from the evaluated subset,
+with the same 4× margin. A discrimination check shows that the tolerance
+rejects plausible wrong implementations. Its timed pipeline records the
+process's CPU affinity, because placement on the A53 or A72 cluster changes
+every stage (`docs/results-kws-stage3.md`).
 
 ## Output validation
 
