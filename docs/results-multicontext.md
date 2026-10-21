@@ -27,23 +27,25 @@ host-observed; none are device-side evidence.
 
 | Arm | Config | Throughput (req/s) | p50 latency (µs) | Host overlap |
 |---|---|---|---|---|
-| 1 | 1 ctx @ core 0 | 961.3 | 1013 | — |
-| 2 | 1 ctx @ core 1 | 960.9 | 1003 | — |
-| 3 | 2 ctx @ cores 0+1 | 1026.5 | 1746 | 0.90–0.95 |
-| 4 | 1 ctx @ mask 0_1 | 881.5 | 1090 | — |
-| 5 | 2 ctx @ core 0 (control) | 1080.9 | 1734 | 0.89–0.94 |
+| 1 | 1 ctx @ core 0 | 942.7 | 1025 | — |
+| 2 | 1 ctx @ core 1 | 948.2 | 1023 | — |
+| 3 | 2 ctx @ cores 0+1 | 1069.1 | 1726 | 0.93 |
+| 4 | 1 ctx @ mask 0_1 | 875.2 | 1111 | — |
+| 5 | 2 ctx @ core 0 (control) | 1033.8 | 1738 | 0.88–0.94 |
 
-Comparisons (ratio to arm 1): separate cores **1.07×**, same-core control
-**1.12×**, dual-mask **0.92×**, core 1 vs core 0 **1.00×**.
+Comparisons (ratio to arm 1): separate cores **1.13×**, same-core control
+**1.10×**, dual-mask **0.93×**, core 1 vs core 0 **1.01×**. Per-repeat
+throughputs of arms 3 (1067–1085 rps) and 5 (1031–1078 rps) overlap.
 
 ## Interpretation (hedged, per handoff discipline)
 
-1. **The same-core control matches or exceeds the separate-cores arm.** If
-   distinct cores executed concurrently, arm 3 should outscale arm 5; it
-   does not. The small (~7–12%) two-context gain with near-doubled
-   per-request latency and ~94% host overlap is the signature of host-side
-   pipelining over a serialized device/runtime path — two requests in
-   flight, each taking ~2× as long.
+1. **The same-core control is statistically indistinguishable from the
+   separate-cores arm** (per-repeat ranges overlap). If distinct cores
+   executed concurrently, arm 3 should clearly outscale arm 5; it does not.
+   The small (~10–13%) two-context gain with near-doubled per-request
+   latency and ~93% host overlap is the signature of host-side pipelining
+   over a serialized device/runtime path — two requests in flight, each
+   taking ~2× as long.
 2. **Cores are symmetric** for single-stream work (arm 1 ≡ arm 2).
 3. **Dual-mask (0_1) costs ~8%** for this model vs. a single core.
 4. Consistent hypotheses we cannot distinguish host-side: the runtime or
@@ -58,8 +60,12 @@ Comparisons (ratio to arm 1): separate cores **1.07×**, same-core control
 ## Provenance
 
 run.json carries git commit, host identity, resolved packages, model/input
-hashes, arm order per repeat, seed, and clock info. Requested core masks
-only (see G0). Validation ran outside submit→complete windows and outside
-each throughput window. Repeat 0 of arm 3 (713 rps) shows first-execution
-variance; medians are reported. Raw evidence in `results_multicontext/`,
-packaged via `make evidence`.
+hashes, arm order per repeat, seed, clock info, a coverage map (device core
+execution, accepted mask, and GIL serialization explicitly NOT observed),
+and the backend identity including the loaded librknnrt path + SHA256
+(2.3.2, `d31fc19c…c738e8`) — the runtime claim above is backed by the
+artifact, not just run logs. Requested core masks only (see G0). Validation
+ran outside submit→complete windows and outside each throughput window.
+Worker exceptions abort the experiment loudly rather than silently dropping
+a context. Raw evidence in `results_multicontext/`, packaged via
+`make evidence`.

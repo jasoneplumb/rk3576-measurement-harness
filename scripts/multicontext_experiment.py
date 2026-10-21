@@ -23,6 +23,7 @@ reproducible from requests.jsonl via --reanalyze.
 """
 import argparse
 import json
+import os
 import random
 import threading
 import time
@@ -45,18 +46,25 @@ ARMS = {
 
 def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out):
     """Measured stream for one context. Validation happens after the loop so
-    throughput is not inflated by host-side checking inside the stream."""
-    barrier.wait()
-    recs = []
-    for seq in range(n):
-        t0 = time.perf_counter_ns()
-        actual = backend.infer(x)
-        t1 = time.perf_counter_ns()
-        recs.append((seq, t0, t1, np.asarray(actual, dtype=np.float32).reshape(-1)))
-    out[ctx_id] = [
-        {'context_id': ctx_id, 'seq': seq, 't_submit_ns': t0, 't_complete_ns': t1,
-         'latency_us': (t1 - t0) / 1000, **benchmark.evaluate(flat, ref, atol, rtol)}
-        for seq, t0, t1, flat in recs]
+    throughput is not inflated by host-side checking inside the stream.
+    Exceptions are captured, never swallowed: Thread.join() does not re-raise,
+    and a missing context would silently distort every arm comparison. The
+    barrier wait is bounded so one crashed worker breaks the barrier for all
+    instead of deadlocking the arm."""
+    try:
+        barrier.wait(timeout=60)
+        recs = []
+        for seq in range(n):
+            t0 = time.perf_counter_ns()
+            actual = backend.infer(x)
+            t1 = time.perf_counter_ns()
+            recs.append((seq, t0, t1, np.asarray(actual, dtype=np.float32).reshape(-1)))
+        out[ctx_id] = {'error': None, 'rows': [
+            {'context_id': ctx_id, 'seq': seq, 't_submit_ns': t0, 't_complete_ns': t1,
+             'latency_us': (t1 - t0) / 1000, **benchmark.evaluate(flat, ref, atol, rtol)}
+            for seq, t0, t1, flat in recs]}
+    except Exception as e:
+        out[ctx_id] = {'error': f'{type(e).__name__}: {e}', 'rows': []}
 
 
 def overlap_stats(rows):
@@ -185,6 +193,7 @@ def main():
     rng = random.Random(a.seed)
     all_rows = []
     order_log = []
+    backend_identity = None
     load_pre = benchmark.loadavg()
     for repeat in range(a.repeats):
         order = list(ARMS)
@@ -193,6 +202,11 @@ def main():
         for arm in order:
             masks = ARMS[arm]
             backends = [benchmark.RknnBackend(a.model, m) for m in masks]
+            if backend_identity is None:
+                b0 = backends[0]
+                backend_identity = {'runtime': b0.runtime,
+                                    'runtime_version': b0.runtime_version,
+                                    'runtime_library': getattr(b0, 'runtime_library', None)}
             try:
                 for b in backends:
                     for _ in range(a.warmup):
@@ -207,8 +221,13 @@ def main():
                 for th in threads: th.join()
             finally:
                 for b in backends: b.close()
-            for ctx_rows in results.values():
-                for r in ctx_rows:
+            errors = {c: v['error'] for c, v in results.items() if v['error']}
+            if errors or len(results) != len(backends):
+                raise SystemExit(f'FAIL: {arm} repeat {repeat}: worker errors '
+                                 f'{errors or "(missing worker results)"} — experiment aborted, '
+                                 'partial evidence not written')
+            for v in results.values():
+                for r in v['rows']:
                     all_rows.append({'arm': arm, 'repeat': repeat, **r})
             print(f'repeat {repeat} {arm}: done')
     load_post = benchmark.loadavg()
@@ -217,6 +236,9 @@ def main():
            'utc': datetime.now(timezone.utc).isoformat(),
            'run_id': uuid.uuid4().hex,
            **benchmark.git_provenance(),
+           'backend': backend_identity,
+           'container_image': os.environ.get('CONTAINER_IMAGE'),
+           'container_image_id': os.environ.get('CONTAINER_IMAGE_ID') or None,
            'host': benchmark.host_provenance(),
            'resolved_packages': benchmark.resolved_packages(),
            'loadavg_pre': load_pre, 'loadavg_post': load_post,
@@ -226,6 +248,12 @@ def main():
            'clock_info': str(time.get_clock_info('perf_counter')),
            'arm_order_per_repeat': order_log,
            'configuration': config,
+           'coverage': {
+               'request_latency': 'host wall time, submit..complete per request',
+               'host_observed_overlap': 'derived from host request intervals',
+               'device_core_execution': 'NOT observed',
+               'accepted_core_mask': 'NOT exposed by runtime (G0)',
+               'gil_serialization': 'NOT independently measured'},
            'notes': [
                'core masks are REQUESTED values; the runtime may substitute '
                'silently and exposes no accepted-mask query (G0)',

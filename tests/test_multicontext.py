@@ -1,11 +1,14 @@
 """Analysis functions for the multi-context experiment must be correct pure
 functions of the request records — they carry the experiment's conclusions."""
 import sys
+import threading
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
-from multicontext_experiment import ARMS, analyze, arm_metrics, overlap_stats
+import numpy as np
+
+from multicontext_experiment import ARMS, analyze, arm_metrics, overlap_stats, worker
 
 
 def req(ctx, t0, t1, arm='arm1_core0', repeat=0, correct=True):
@@ -57,6 +60,32 @@ class TestArmMetrics(unittest.TestCase):
         rows = [req('a', 0, 10), req('a', 10, 20), req('b', 0, 20)]
         self.assertAlmostEqual(arm_metrics(rows)['fairness'], 0.5)
         self.assertIn('host_observed_overlap', arm_metrics(rows))
+
+
+class TestWorker(unittest.TestCase):
+    X = np.zeros((1, 3, 32, 32), np.float32)
+    REF = np.zeros(4, np.float32)
+
+    def test_exception_is_captured_not_swallowed(self):
+        class Crashing:
+            def infer(self, x):
+                raise RuntimeError('boom')
+        out = {}
+        worker('ctx0', Crashing(), self.X, self.REF, 3, 1e-5, 1e-5,
+               threading.Barrier(1), out)
+        self.assertEqual(out['ctx0']['rows'], [])
+        self.assertIn('boom', out['ctx0']['error'])
+
+    def test_successful_stream_has_no_error(self):
+        class Ok:
+            def infer(self, x):
+                return np.zeros((1, 4, 1, 1), np.float32)
+        out = {}
+        worker('ctx0', Ok(), self.X, self.REF, 3, 1e-5, 1e-5,
+               threading.Barrier(1), out)
+        self.assertIsNone(out['ctx0']['error'])
+        self.assertEqual(len(out['ctx0']['rows']), 3)
+        self.assertTrue(all(r['correct'] for r in out['ctx0']['rows']))
 
 
 class TestAnalyze(unittest.TestCase):
