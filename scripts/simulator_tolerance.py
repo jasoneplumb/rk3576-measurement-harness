@@ -8,6 +8,10 @@ oracle in reference_oracle.py:
   and atol must stay <= 25% of the peak reference magnitude so it can still
   discriminate wrong outputs (same margins as docs/methodology.md);
 - the simulator must agree with the reference on top-1 class.
+- optionally, an analytic floor on the scale (KWS Stage 1: the fp16 output
+  tensor's own rounding, fp16_output_stage.fp16_rounding_floor): the scale is
+  then max(simulator deviation, floor), so a lucky simulator cannot set a
+  tolerance tighter than the output format can represent.
 The simulator is a scale, not a bound: the board may exceed it, which is a
 finding, never a reason to widen the tolerance silently.
 """
@@ -30,16 +34,21 @@ def choose_atol(deviation, margin=MARGIN):
     return round(math.ceil(round(v / step, 9)) * step, 12)
 
 
-def justify(sim, ref):
+def justify(sim, ref, floor=None):
     sim, ref = np.asarray(sim, np.float64).reshape(-1), np.asarray(ref, np.float64).reshape(-1)
     deviation = float(np.max(np.abs(sim - ref)))
     peak = float(np.max(np.abs(ref)))
-    atol = choose_atol(deviation)
+    scale = deviation if floor is None else max(deviation, floor)
+    atol = choose_atol(scale)
     basis = {'simulator_max_abs_deviation': deviation, 'reference_peak_abs': peak,
              'margin': MARGIN, 'atol': atol, 'rtol': 0.0,
-             'atol_over_deviation': atol / deviation, 'atol_fraction_of_peak': atol / peak,
+             'atol_over_deviation': atol / deviation if deviation > 0 else None,
+             'atol_fraction_of_peak': atol / peak,
              'max_fraction_of_peak': MAX_FRACTION_OF_PEAK,
              'simulator_vs_reference': class_agreement(sim, ref)}
+    if floor is not None:
+        basis.update({'analytic_floor': floor, 'tolerance_scale': scale,
+                      'tolerance_scale_source': 'simulator' if deviation >= floor else 'analytic_floor'})
     if atol > MAX_FRACTION_OF_PEAK * peak:
         raise SystemExit(f'FAIL: atol {atol} exceeds {MAX_FRACTION_OF_PEAK:.0%} of peak '
                          f'|reference| {peak}; tolerance could not discriminate wrong outputs')

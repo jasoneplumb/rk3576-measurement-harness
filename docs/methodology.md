@@ -76,7 +76,12 @@ Workloads whose correctness cannot rest on the NumPy oracle (ResNet50, the
 MLPerf Tiny DS-CNN) carry their own justification, produced before any board
 call by `scripts/simulator_tolerance.py`. `benchmark.py --tolerance-basis`
 embeds that file in the summary and refuses an rknn run whose enforced
-atol/rtol differ from the ones it justifies.
+atol/rtol differ from the ones it justifies. `justify()` takes an optional
+analytic floor on the scale. The KWS Stage 1 logits contract passes the fp16
+output tensor's own rounding floor (`scripts/fp16_output_stage.py`), so a
+lucky simulator cannot set a tolerance tighter than the output format can
+represent. Saturated softmax outputs are compared at the logits level, with
+the softmax evaluated host-side (`docs/results-kws-stage1.md`).
 
 ## Output validation
 

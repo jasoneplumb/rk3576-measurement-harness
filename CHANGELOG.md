@@ -25,6 +25,21 @@ All notable changes to this project are documented here. The format follows
   and refuses an rknn run whose enforced atol/rtol differ from it.
 - `scripts/simulator_tolerance.py`: the simulator-scaled tolerance contract,
   now shared by the ResNet50 and KWS workloads.
+- KWS Stage 1 (#3): an fp16-fit correctness contract, pre-registered and
+  pushed before its board run.
+  - `make kws-logits` strips the trailing Softmax
+    (`prepare_kws.strip_softmax`, `--stage logits`) and writes the ORT fp32
+    reference logits.
+  - The justification sets the tolerance scale to max(simulator deviation,
+    fp16 output rounding floor), giving atol = 0.05 and rtol = 0
+    (`justify(floor=...)`).
+  - The RKNN is converted as before. `make kws-logits-host` runs the host
+    gate.
+- `scripts/fp16_output_stage.py`: fp16 ULP/floor helpers, a host softmax
+  with an analytic relative bound p·(e^{2δ}−1), the contract P fp16 softmax
+  output bound max(2⁻¹⁴, ulp₁₆(p)), an output-stage description, and a probe
+  analysis CLI.
+- `probe_output.py --record-outputs` stores each call's output vector.
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
@@ -40,6 +55,18 @@ All notable changes to this project are documented here. The format follows
     the peak one fp16 step below 1.0.
   - Top-1 matched in every call. The tolerance was not widened; Stage 1
     redesigns the contract.
+- KWS Stage 1 board result (`docs/results-kws-stage1.md`):
+  - **The logits-level contract passed.** All 1200 samples came in at a
+    deterministic 1.09e-2 against atol 0.05, with top-5 identical. A host
+    softmax of the board logits reproduces every probability within 1.7%
+    relative.
+  - **fp16 output stage documented:** all 11 sub-normal probabilities are
+    output as exactly 2⁻¹⁴, including 4 that fp16 subnormals could
+    represent, and the peak sits one step below 1.0. The Stage 0 failure is
+    localized to the softmax output representation.
+  - **Timing:** calls without the softmax op were 150–187 µs faster than an
+    A–B–A same-session control (run medians 1110–1130 vs 1280–1298 µs). This
+    is host-observed call wall time.
 
 ## [0.5.0] - 2026-10-21
 

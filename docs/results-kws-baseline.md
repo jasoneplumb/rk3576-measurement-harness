@@ -15,7 +15,11 @@ through the unchanged `scripts/benchmark.py`. Results:
   places the peak one fp16 step below 1.0.
 - **Top-1:** the board matched the reference ("on") in all 1200 samples and
   all 5 probe calls.
-- **No tolerance was widened.** The contract fix is Stage 1 of the roadmap.
+- **No tolerance was widened.** The contract fix is Stage 1 of the roadmap
+  (`docs/results-kws-stage1.md`). Stage 1's softmax-stripped model passed a
+  logits-level contract fixed before its board run. Its board logits also
+  confirm that this failure is in the fp16 softmax output, not upstream of
+  it.
 
 All timing quantities are host-observed synchronous call wall times.
 
@@ -200,7 +204,8 @@ RK3576 latency.**
   whole-device energy (issue #3's three boundaries). No proxy or estimate is
   given.
 - NPU execution time or device-side timestamps; the accepted core mask.
-- Pre-softmax (logit) values on the board.
+- Pre-softmax (logit) values on the board. Stage 1 later measured them with
+  a softmax-stripped model.
 - CPU frequency, thread placement, memory bandwidth, memory footprint at run
   time (only the compiler-reported sizes above), and thermal state.
 - Detection accuracy, missed detections, false activations; any audio
