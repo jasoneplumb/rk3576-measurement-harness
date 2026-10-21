@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Simulator-scaled tolerance contract shared by workloads too large (ResNet50,
+issue #17) or too foreign (MLPerf Tiny DS-CNN, issue #3) for the NumPy fp16
+oracle in reference_oracle.py:
+- tolerance scale = rknn-toolkit2's rk3576 simulator, built with the same
+  config as convert_rknn.py (fp16 lowering), deviation vs the fp32 reference;
+- atol = 4x that deviation rounded up to one significant figure, rtol = 0,
+  and atol must stay <= 25% of the peak reference magnitude so it can still
+  discriminate wrong outputs (same margins as docs/methodology.md);
+- the simulator must agree with the reference on top-1 class.
+The simulator is a scale, not a bound: the board may exceed it, which is a
+finding, never a reason to widen the tolerance silently.
+"""
+import math
+
+import numpy as np
+
+from probe_output import class_agreement
+
+MARGIN = 4.0
+MAX_FRACTION_OF_PEAK = 0.25
+
+
+def choose_atol(deviation, margin=MARGIN):
+    """margin x deviation, rounded UP to one significant figure."""
+    if not deviation > 0:
+        raise ValueError(f'deviation must be positive, got {deviation}')
+    v = margin * deviation
+    step = 10.0 ** math.floor(math.log10(v))
+    return round(math.ceil(round(v / step, 9)) * step, 12)
+
+
+def justify(sim, ref):
+    sim, ref = np.asarray(sim, np.float64).reshape(-1), np.asarray(ref, np.float64).reshape(-1)
+    deviation = float(np.max(np.abs(sim - ref)))
+    peak = float(np.max(np.abs(ref)))
+    atol = choose_atol(deviation)
+    basis = {'simulator_max_abs_deviation': deviation, 'reference_peak_abs': peak,
+             'margin': MARGIN, 'atol': atol, 'rtol': 0.0,
+             'atol_over_deviation': atol / deviation, 'atol_fraction_of_peak': atol / peak,
+             'max_fraction_of_peak': MAX_FRACTION_OF_PEAK,
+             'simulator_vs_reference': class_agreement(sim, ref)}
+    if atol > MAX_FRACTION_OF_PEAK * peak:
+        raise SystemExit(f'FAIL: atol {atol} exceeds {MAX_FRACTION_OF_PEAK:.0%} of peak '
+                         f'|reference| {peak}; tolerance could not discriminate wrong outputs')
+    if not basis['simulator_vs_reference']['top1_match']:
+        raise SystemExit('FAIL: simulator top-1 disagrees with the fp32 reference')
+    return basis
+
+
+def simulate_rk3576(onnx_path, x):
+    """One rk3576 simulator inference, built exactly as convert_rknn.py builds
+    (unquantized; the compiler still lowers to fp16). Needs rknn-toolkit2."""
+    from rknn.api import RKNN
+    r = RKNN(verbose=False)
+    try:
+        for name, fn in [('config', lambda: r.config(target_platform='rk3576')),
+                         ('load_onnx', lambda: r.load_onnx(model=onnx_path)),
+                         ('build', lambda: r.build(do_quantization=False)),
+                         ('init_runtime', lambda: r.init_runtime())]:  # no target -> simulator
+            ret = fn()
+            if ret != 0:
+                raise RuntimeError(f'{name} failed: {ret}')
+        return r.inference(inputs=[x], data_format=['nchw'])[0]
+    finally:
+        r.release()

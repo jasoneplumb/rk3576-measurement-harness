@@ -72,6 +72,12 @@ order and internals differ (the compiler also rewrote GlobalAveragePool into
 Convs), so board outputs may exceed the tolerance; that outcome is a finding
 to investigate, not noise to be absorbed by silently widening tolerances.
 
+Workloads whose correctness cannot rest on the NumPy oracle (ResNet50, the
+MLPerf Tiny DS-CNN) carry their own justification, produced before any board
+call by `scripts/simulator_tolerance.py`. `benchmark.py --tolerance-basis`
+embeds that file in the summary and refuses an rknn run whose enforced
+atol/rtol differ from the ones it justifies.
+
 ## Output validation
 
 Every sample's output is checked outside the timed region for element count,

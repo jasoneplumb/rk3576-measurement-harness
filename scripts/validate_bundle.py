@@ -9,6 +9,6 @@ assert scripts, 'no Python scripts found'
 for p in scripts:
     ast.parse(p.read_text(), filename=str(p))
 print(f'PASS: {len(scripts)} Python scripts parse cleanly')
-for f in ['Dockerfile', 'Dockerfile.rknn', 'requirements.txt', 'README.md', 'Makefile', 'CLAUDE.md']:
+for f in ['Dockerfile', 'Dockerfile.rknn', 'Dockerfile.kws', 'requirements.txt', 'requirements-kws.txt', 'README.md', 'Makefile', 'CLAUDE.md']:
     assert (root / f).exists(), f'missing {f}'
 print('PASS: required support files exist')
