@@ -30,6 +30,25 @@ All notable changes to this project are documented here. The format follows
   concurrency, not proof. Scaling stays far below 2×. RKNN export found to
   be not byte-reproducible (weights identical). See
   `docs/results-multicontext-resnet50.md`.
+- Process-level core-pinning control (#18):
+  `scripts/process_parallel_experiment.py` runs each NPU context in its own
+  process (3 arms: 1 proc @ core 0, 2 procs @ cores 0+1, 2 procs @ core 0
+  control; randomized repeats; stdlib-only orchestration and analysis
+  with `--reanalyze`). Two engines: the unmodified vendor `rknn_benchmark`
+  C++ binary (`make rknn-benchmark` builds rknn-toolkit2 v2.3.2 in a pinned
+  arm64 bookworm container), whose self-reported `rknn_run` times are kept
+  in their own namespace, and barrier-started Python worker processes.
+  Board result over 8 invocations: for ResNet50, separate cores beat the
+  same-core control 1.73× with no Python at all and 1.42× with Python
+  processes, against 1.14–1.16× with threads. The thread ceiling was mostly
+  the shared interpreter. Same-core requests serialize below Python
+  (vendor control 1.03×, per-call `rknn_run` doubling). For the tiny CNN,
+  both two-process arms scale equally (~1.7× python, ~2× vendor), so per-call
+  host work, not NPU-core occupancy, is its limit. New finding: by default
+  the loader resolves the vendor binary to a second, 2.3.0
+  `/lib/aarch64-linux-gnu/librknnrt.so`. The driver pins `/usr/lib` (2.3.2)
+  and verifies every process's mapped runtime. See
+  `docs/results-process-parallelism.md`.
 
 ## [0.4.0] - 2026-10-20
 

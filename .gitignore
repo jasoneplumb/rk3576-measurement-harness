@@ -42,6 +42,7 @@ board_evidence/
 # Docker build context noise
 *.log
 results_multicontext*
+results_process*
 
 # Local operator helper, not part of the harness
 ssh-radxa.sh

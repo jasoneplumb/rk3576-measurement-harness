@@ -12,7 +12,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 rknn-benchmark clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -59,6 +59,9 @@ resnet50: ## Issue #17 workload: fetch pinned zoo ResNet50 + image, reference/to
 		--model artifacts/resnet50-v2-7.onnx --output artifacts/resnet50_rk3576.rknn \
 		> conversion_logs/convert_resnet50.log 2>&1 || { tail -n 30 conversion_logs/convert_resnet50.log; exit 1; }
 	tail -n 6 conversion_logs/convert_resnet50.log
+
+rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2) for the board -> artifacts/
+	./scripts/build_rknn_benchmark.sh
 
 clean:
 	rm -rf artifacts results results_repeat conversion_logs

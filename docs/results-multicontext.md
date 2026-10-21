@@ -56,6 +56,11 @@ throughputs of arms 3 (1067–1085 rps) and 5 (1031–1078 rps) overlap.
    interfaces) and/or a larger workload — out of scope here. **Follow-up
    (#17):** with ResNet50 (~27 ms/call), separate cores do outscale the
    same-core control; see `docs/results-multicontext-resnet50.md`.
+   **Follow-up (#18):** with one process per context, both two-context arms
+   reach ~1.6–1.75× (threads: 1.10–1.13×) but still equal each other. The
+   thread ceiling was the shared interpreter, and per-call host work, not
+   NPU-core occupancy, limits this model; see
+   `docs/results-process-parallelism.md`.
 5. Near-1× scaling is a result about **this model, runtime, and host code
    path**, not a general claim that RK3576 NPU cores cannot run
    concurrently.

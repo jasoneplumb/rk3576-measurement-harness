@@ -125,7 +125,10 @@ bimodal (below), so **these ratios are not the finding**.
    apart from the host: DDR bandwidth (~50 MB of fp16 weights read per
    inference, ≈2.8 GB/s at 55 rps from weights alone), partial
    runtime/driver serialization, the per-call host-side NCHW→NHWC re-layout,
-   and the GIL.
+   and the GIL. **Follow-up (#18):** with one process per context, separate
+   cores reach ~68 rps (Python processes) and ~78 rps (vendor C binary,
+   `rknn_run` only), so the shared interpreter was the main limit here; see
+   `docs/results-process-parallelism.md`.
 3. **Two-context pipelining also helps on one core.** Arm 5's ~20.8 ms
    between completions is shorter than one context's ~26.8 ms call, so at
    least ~6 ms per call is work that overlaps with another context's device
