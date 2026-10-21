@@ -14,7 +14,7 @@ import numpy as np
 
 from live_eval import (FLAG_CLIPPED, FLAG_DISCONTINUITY, FLAG_NO_ANCHOR, FRAME, RECORD, REC_EVENT, REC_FRAME,
                        align_playback, by_frequency, clock_fit, detector_step, due_windows, level_dbfs, loss_accounting,
-                       map_segments, parse_record, records, replay, xcorr_lag)
+                       map_segments, over_hop_episodes, parse_record, records, replay, xcorr_lag)
 from stream_eval import HOP, WINDOW, Detector
 
 PARAMS = {'smoothing_windows': 2, 'threshold': 0.8, 'refractory_samples': 32000}
@@ -201,6 +201,21 @@ class Frequency(unittest.TestCase):
         g = by_frequency(w)
         self.assertEqual(list(g), ['408000', '2208000', 'None'])
         self.assertEqual((g['2208000']['n'], g['408000']['median_us']), (2, 14000))
+
+
+class OverHopEpisodes(unittest.TestCase):
+    def test_causes_and_catch_up(self):
+        def w(i, lat_ms, inf_ms=1.3, total_ms=3.5):
+            return {'window': i, 'end_sample': WINDOW + i * HOP, 't_acquire_ns': 0, 'acq_to_decision_us': lat_ms * 1e3,
+                    'inference_us': inf_ms * 1e3, 'total_us': total_ms * 1e3}
+        windows = [w(0, 4), w(1, 414, 411, 414), w(2, 379), w(3, 4), w(4, 45, total_ms=44), w(5, 4), w(6, 119),
+                   w(7, 84), w(8, 4)]
+        t_read = {x['end_sample']: 0 for x in windows}
+        t_read[windows[6]['end_sample']] = 115_000_000
+        e = over_hop_episodes(windows, t_read)
+        self.assertEqual([(x['first_window'], x['cause'], x['windows']) for x in e],
+                         [(1, 'inference_call', 2), (4, 'window_compute', 1), (6, 'evaluator_read', 2)])
+        self.assertEqual(e[0]['max_acq_to_decision_us'], 414e3)
 
 
 class PlaybackAlignment(unittest.TestCase):

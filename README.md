@@ -23,6 +23,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
 [KWS slice design](docs/design-wake-word-slice.md) ·
 [KWS baseline](docs/results-kws-baseline.md) ·
+[KWS Stage 4b live capture](docs/results-kws-stage4b.md) ·
 project conventions and acceptance gates in [CLAUDE.md](CLAUDE.md).
 
 ## Host Phase A: run on x86_64 Linux with Docker or Podman
@@ -49,7 +50,12 @@ make kws-build             # TF + tf2onnx export image for the KWS slice (#3)
 make kws                   # pinned MLPerf Tiny DS-CNN -> kws_rk3576.rknn + input/reference/tolerance (#3)
 make kws-host              # ORT host gate for the KWS model -> results_kws_host/
 make rknn-benchmark        # unmodified vendor rknn_benchmark v2.3.2 for the board (arm64 container, #18)
+make capture-build         # ea_capture: edge-audio submodule + ES8388 ALSA adapter for the board (arm64 container, #3 Stage 4b)
 ```
+
+`make capture-build` needs the `edge-audio/` submodule, which is pinned by
+SHA: clone with `--recurse-submodules` or run `git submodule update --init`.
+Nothing else in the harness needs it.
 
 This downloads extra Rockchip/PyTorch dependencies. If conversion fails: capture complete logs and tool versions; **do not change opset, layout, or quantization and proceed silently.** RKNN conversion is a separate gate. This initial model is intentionally not quantized.
 

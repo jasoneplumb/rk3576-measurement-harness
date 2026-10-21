@@ -245,6 +245,32 @@ def by_frequency(windows, policy='policy4', key='acq_to_decision_us'):
     return {str(k): distribution_us(v) for k, v in sorted(groups.items(), key=lambda kv: (kv[0] is None, kv[0]))}
 
 
+def over_hop_episodes(windows, t_read, hop_us=HOP / SAMPLE_RATE * 1e6):
+    """Post hoc, descriptive. Consecutive windows whose L_ad exceeds one hop
+    form an episode; the later ones are catch-up behind the first. The
+    first window's cause: 'inference_call' (its synchronous call alone
+    exceeded a hop), 'evaluator_read' (its frame waited before the
+    evaluator read it: t_read - t_acquire over half a hop), or else
+    'window_compute' (the window's own stages, e.g. at a low CPU frequency).
+    t_read maps a window's end sample to its frame's t_read_ns."""
+    episodes, current = [], None
+    for w in windows:
+        if w['acq_to_decision_us'] <= hop_us:
+            current = None
+            continue
+        if current is None:
+            wait_us = (t_read[w['end_sample']] - w['t_acquire_ns']) / 1e3
+            cause = ('inference_call' if w['inference_us'] > hop_us else
+                     'evaluator_read' if wait_us > hop_us / 2 else 'window_compute')
+            current = {'first_window': w['window'], 'end_sample': w['end_sample'], 'cause': cause,
+                       'windows': 0, 'max_acq_to_decision_us': 0.0, 'first_inference_us': w['inference_us'],
+                       'first_read_wait_us': wait_us}
+            episodes.append(current)
+        current['windows'] += 1
+        current['max_acq_to_decision_us'] = max(current['max_acq_to_decision_us'], w['acq_to_decision_us'])
+    return episodes
+
+
 def level_dbfs(samples):
     """Frame RMS in dBFS, edge-audio's section 7.1 formula (x / 32768)."""
     x = np.asarray(samples, np.float64) / 32768.0
@@ -607,6 +633,8 @@ def pipeline_summary(frames, windows, params):
             'acq_to_decision_us_by_a72_khz': by_frequency(windows),
             'total_us_by_a72_khz': by_frequency(windows, key='total_us'),
             'windows_over_one_hop': sum(w['acq_to_decision_us'] > HOP / SAMPLE_RATE * 1e6 for w in windows),
+            'over_hop_episodes_post_hoc': over_hop_episodes(
+                windows, {f['index'] + FRAME: f['t_read_ns'] for f in frames}),
             'queue_depth_max_frames': max((w['queue_depth'] for w in windows), default=0),
             'stages_us': {k: percentiles([w[k] for w in scored]) for k in TIMED if k != 'read_us'} if scored else None,
             'loss': acct['lost_samples']}

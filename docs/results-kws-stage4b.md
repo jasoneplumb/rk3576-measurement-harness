@@ -28,6 +28,50 @@ This document is committed in two steps, as in Stages 1–4:
 2. **Outcome** (appended afterwards). The Stage 4 detector parameters are
    frozen and are not revisited.
 
+**Result (2026-10-21):** pre-registration commit `0947587`, pushed before
+any registered board run. Every run executed the pre-registered code.
+
+| Decisive quantity | Ambient live run (microphone, 1800 s) | Digital injection (evaluation stream, 663.7 s; invocation / repeat) |
+|---|---|---|
+| Capture integrity | **0 samples lost**, 0 events, 90,000/90,000 frames anchored | **0 lost**, 33,184/33,184 frames, both runs |
+| Acquisition-to-decision latency L_ad, all windows (host monotonic clock) | **median 3.86 ms**, p95 13.05, p99 13.28, max **414.2 ms** (44,976 windows) | **median 3.86 / 3.86 ms**, p95 13.00 / 13.09, max **184.0 / 134.0 ms** (16,568 windows each) |
+| L_ad, windows that fired | none fired | median 3.86 / 3.86 ms, max 13.6 / 13.4 ms (175 decisions) |
+| Decisions | **0** in 30 min: 0/h, exact Poisson 95% upper bound 7.4/h | **identical to Stage 4**: same 175 decisions, 42/200 misses, 17 false activations, latency median 0.769 s on the sample clock |
+| Difference from Stage 4, per hit (onset → decision on the monotonic clock, minus Stage 4's sample-clock latency) | — | median −5.5 / −4.8 ms, range −15.9 to +11.0 ms (158 hits) |
+| Played-back reference | **pending operator** | |
+
+- **The live path reproduces Stage 4 exactly.**
+  - The evaluation stream, released at 16 kHz through `ea_capture`,
+    edge-audio, the pipe, and the live pipeline, produced logits
+    **bit-identical** to Stage 4's board run on all 16,568 windows, in both
+    invocations.
+  - Every decision and every ledger quantity is therefore identical.
+  - Live acquisition adds L_ad (about 4 ms) on top of Stage 4's detection
+    latency and moves no decision.
+- **The microphone path is clean but heard nothing.**
+  - 3600 s of live capture (soak plus ambient) lost no sample.
+  - The capture clock ran **+37 ppm** fast against `CLOCK_MONOTONIC`.
+  - Every one of the 180,000 frames was below edge-audio's −60 dBFS silence
+    threshold. The loudest frame was −63.5 dBFS, and the peak sample 101
+    LSB.
+  - So the zero-decision ambient result is a result on the noise floor. The
+    microphone's acoustic response is still unestablished; the operator
+    step is the test.
+- **One registered prediction missed: the L_ad maximum.**
+  - It was predicted below 80 ms and reached 414 ms.
+  - Rare synchronous inference calls of 40–412 ms, and evaluator-side read
+    stalls of 38–115 ms, delay a few windows. Their backlog drains at about
+    36 ms per window.
+  - 20, 6, and 4 windows exceeded one hop (≤ 0.04%). No sample was lost:
+    the backlog sat in the pipe, and edge-audio's queue never held a frame
+    (depth 0).
+- **L_ad is bimodal, and the CPU governor sets the mode.** Medians by A72
+  frequency:
+  - 3.84 ms at 2208 MHz (88% of ambient windows);
+  - 5.92 ms at 1008 MHz;
+  - 13.09 ms at 408 MHz (8%), where `ondemand` has clocked the cluster down
+    under the 10% paced load.
+
 ## Pre-registration
 
 ### The acquisition boundary: edge-audio, evaluated and adopted
@@ -379,4 +423,306 @@ loudspeaker. It is prepared, not run, and not simulated.
 
 ## Outcome
 
-Pending: appended after the registered board runs.
+### Runs and identity
+
+`scripts/kws_stage4b_board.sh all` (`6955cbe2…8a86`) ran detached on the
+exclusive board (`pgrep` empty), using `/usr/lib/librknnrt.so`
+`d31fc19c…38e8` (2.3.2).
+
+| Run | UTC | Load average (1 min) before → after |
+|---|---|---|
+| (a) soak | 21:40:07–22:10:07 | 0.02 → 0.12 |
+| (b) ambient | 22:10:08–22:40:08 | 0.12 → 0.10 |
+| (c) injection | 22:40:10–22:51:14 | 0.10 → 0.08 |
+| (c′) injection repeat | 22:51:15–23:02:19 | 0.08 → 0.38 |
+
+- **Code:** every run records `git_commit` `0947587`, the pre-registration
+  commit.
+  - The board copy received the tracked files, including the submodule's,
+    and the git metadata as a bundle, then `git checkout -f`.
+  - `git_dirty` is true. The cause is the same untracked files as in
+    Stage 4 (macOS `._*` resource forks, an old `stage1_board.sh`); no
+    tracked file was modified.
+  - An earlier development sync had also left the submodule's worktree
+    `.git` pointer file on the board, which broke `git status`. It was
+    removed before the registered runs.
+  - `live_eval.py` was `c0d3d1be…`.
+  - `ea_capture` was `c25a62eb…0451`, built from `ea_capture.c` `8cca448b…`
+    at edge-audio `23b64ff`. Its provenance file is embedded in every run
+    record.
+- **Placement:** every evaluator requested cpus 4–7 and read back 4–7. Every
+  `ea_capture` child read back 4–7 from `/proc/<pid>/status`.
+  `OPENBLAS_NUM_THREADS=OMP_NUM_THREADS=1`. Both cpufreq policies ran the
+  `ondemand` governor.
+- **Capture configuration**, from every `capture_meta.json`:
+  - ALSA `hw:1,0` negotiated 16000 Hz, 1 channel, S16_LE, RW_INTERLEAVED,
+    period 320, 10 periods, buffer 3200;
+  - avail_min 320, start_threshold 1, stop_threshold = boundary;
+  - tstamp ENABLE/MONOTONIC, no resampling; alsa-lib 1.2.8;
+  - edge-audio 0.1.0-alpha, stream 16 kHz × 1, queue 100 frames, history 0;
+  - mixer: `Main Mic` on, `Left Channel` 3 (+9 dB), recorded in full.
+- **Identity:**
+  - injections: stream `ef9c37f1…7c44`, model `d8f1bd2e…2249`, and
+    parameters `2c277491…edac`, all checked at run start and again in the
+    analysis;
+  - ambient: the same model and parameters. Its delivered audio (57.6 MB,
+    board-side and local only) is `07075db8…37f4`.
+- **Analysis:** `make kws-stage4b-analyze` produced
+  `results_kws_stage4b_analysis.json`, `386dbcff…a7b8`. Two runs gave
+  byte-identical files.
+  - One analysis-side addition came after the outcome was seen: the
+    over-hop episode classification, described under rule 5.
+  - The run path and every registered quantity are unchanged.
+
+### Integrity (rule 1): passed in all four runs
+
+| Run | Frames | Capture clock end | Lost samples | Events | Unanchored | `ea_capture` blocks pushed = popped = frames read |
+|---|---|---|---|---|---|---|
+| soak | 90,000 | 28,800,000 (1800.0 s) | 0 | 0 | 0 | 90,000 = 90,000 = 90,000 |
+| ambient | 90,000 | 28,800,000 | 0 | 0 | 0 | 90,000 = 90,000 = 90,000 |
+| injection | 33,184 | 10,618,880 | 0 | 0 | 0 | 33,184 = 33,184 = 33,184 |
+| repeat | 33,184 | 10,618,880 | 0 | 0 | 0 | 33,184 = 33,184 = 33,184 |
+
+- In every run the capture clock started at 0 and was strictly
+  contiguous: no gap and no discontinuity flag.
+- **ALSA:** no overrun recovery, short read, status failure, push failure,
+  or write failure.
+- The injection releases whole 320-sample blocks. The stream's trailing 306
+  samples form a partial block and are not released. Stage 4 did not
+  evaluate them either: its last window also ends at 10,618,880.
+
+### Cadence and the capture clock (rule 2)
+
+| | Soak | Ambient | Injection (paced file) |
+|---|---|---|---|
+| Block interval (`t_acquire`), median / p99 / range | 19.999 / 20.066 ms / 19.60–20.39 ms | 19.999 / 20.115 ms / 19.49–20.39 ms | 20.000 / 20.137 ms / 19.62–20.33 ms |
+| Capture clock vs `CLOCK_MONOTONIC` (driver pairs) | **+37.42 ppm**, residual std 181 µs, max 573 µs | **+36.70 ppm**, residual std 24 µs, max 145 µs | −0.001 ppm (by construction) |
+| Same, fitted on `t_acquire` | +37.42 ppm | +36.70 ppm | — |
+| Driver → user (`t_acquire − t_hw`, zero-backlog blocks) | median 231 µs, max 395 µs | median 90 µs, max 435 µs | release → user: median 128 µs, max 503 µs |
+| Frames with ALSA backlog / max backlog | 40 / 8 samples | 93 / 8 samples | — |
+| edge-audio pop − acquire, median / max | 250 / 450 µs | 99 / 486 µs | 91 / 412 µs |
+| edge-audio queue depth, max | **0 frames** | **0 frames** | **0 frames** |
+
+- **The capture clock runs 37 ppm fast against the board's monotonic
+  clock.** That is 3.6 ms per 100 s, consistent across two independent
+  30-minute runs (+37.4 and +36.7 ppm).
+  - It is inside the registered ±100 ppm.
+  - Two consequences:
+    - Converting capture samples to seconds at the nominal 16 kHz is off by
+      0.0037%, far below every latency resolution in this stage.
+    - For the played-back reference, the player's own clock adds a separate
+      drift, which the alignment estimates.
+- **Edge-audio's queue never held a frame.** The consumer thread always
+  popped within 0.5 ms of acquisition. All waiting happened downstream, in
+  the pipe (see rule 5).
+- Descriptive, not tested: the soak, with no pipeline load, shows slower
+  driver → user wakeups and wider clock-fit residuals than the ambient run.
+  That fits an idle, down-clocked A72 cluster. Per-frame frequency was not
+  recorded in the soak.
+
+**Room level** (edge-audio §7.1 frame RMS):
+
+| | Median | p99.9 | Max | Peak sample | Frames flagged silent (< −60 dBFS) | Clipped |
+|---|---|---|---|---|---|---|
+| soak | −71.8 dBFS | −69.1 | −63.5 | 101 LSB | 90,000 / 90,000 | 0 |
+| ambient | −71.5 dBFS | −69.2 | −66.6 | 96 LSB | 90,000 / 90,000 | 0 |
+
+**Nothing above the noise floor was captured in an hour.** No frame rose
+20 dB above the median. Two explanations fit:
+- the room was quiet;
+- the onboard microphone path is not acoustically live at these mixer
+  settings.
+
+The data cannot separate them, so the microphone's acoustic response remains
+**unestablished**. The noise does scale with the PGA gain (capture
+verification), so there is an analog source.
+
+### Ambient live run (rule 3): no decision
+
+- **0 decisions** in 1800 s: 44,976 evaluated windows, no undefined window,
+  no gap.
+  - Rate: 0/h, exact Poisson 95% [0, 7.4]/h.
+  - The highest smoothed keyword score in the run was **0.098**, far below
+    the 0.85 threshold.
+- **Scope:** this tests the deployed detector on the board's own noise
+  floor, after the model's x / max(x) normalization has scaled that noise
+  to full scale. It held.
+  - It does not test acoustic false activations: the capture held no
+    acoustic event (above).
+  - Stage 4 likewise had no false activation on 364 s of silence and noise.
+
+### Digital injection (rule 4): reproduces Stage 4 exactly
+
+| | Injection | Repeat |
+|---|---|---|
+| Window schedule = Stage 4's 16,568 ends | yes | yes |
+| Logits vs Stage 4 board run | **bit-identical** (max difference 0) | **bit-identical** |
+| Decisions (time, class) vs Stage 4 | identical, 175 | identical, 175 |
+| Misses | 42 / 200 = 21.0% [15.9, 27.2]%, the same events | identical |
+| False activations | 17 (92/h), the same decisions | identical |
+| Latency on the sample clock | median 0.769 s, p95 1.196 s, the same per event | identical |
+
+**Determinism (rule 7):** the two injections made identical decisions and
+produced bit-identical logits.
+
+The live plumbing therefore makes no difference to what the model computes:
+- edge-audio's framing, the 20 ms pacing, the pipe, the frame-by-frame ring
+  pushes, and the gap-aware detector step;
+- all of it delivers the same samples to the same windows as Stage 4's file
+  reader.
+
+What Stage 4b adds is time on the monotonic clock.
+
+### Latency (rule 5)
+
+**L_ad, all windows** (t_decision − t_acquire of the window's last block,
+`CLOCK_MONOTONIC`):
+
+| Run | Windows | Median | p95 | p99 | p99.9 | Max | Windows > 40 ms |
+|---|---|---|---|---|---|---|---|
+| ambient (microphone) | 44,976 | **3.86 ms** | 13.05 | 13.28 | 16.3 | **414.2** | 20 (0.044%) |
+| injection | 16,568 | **3.86 ms** | 13.00 | 13.20 | 16.0 | **184.0** | 6 (0.036%) |
+| repeat | 16,568 | **3.86 ms** | 13.09 | 13.30 | 16.3 | **134.0** | 4 (0.024%) |
+
+- **Windows that fired** (injection, 175 each): median 3.86 / 3.86 ms,
+  p95 12.97 / 13.07 ms, max 13.64 / 13.36 ms. No decision was delayed by an
+  over-hop episode.
+- **By A72 frequency** (descriptive; frequency read right after each
+  decision):
+
+  | A72 frequency | Ambient windows | Ambient L_ad median / p95 | Injection windows | Injection L_ad median / p95 |
+  |---|---|---|---|---|
+  | 2208 MHz | 39,495 (88%) | 3.84 / 4.31 ms | 15,044 | 3.85 / 4.23 ms |
+  | 1008 MHz | 1,773 | 5.92 / 6.07 ms | 65 | 5.85 / 6.08 ms |
+  | 408 MHz | 3,708 (8%) | 13.09 / 13.40 ms | 1,459 | 13.02 / 13.53 ms |
+
+  - The `ondemand` governor, under a pipeline that keeps one core busy
+    about 10% of the time, sets L_ad's mode.
+  - The p95 is the 408 MHz mode.
+  - With a fixed `performance` governor (root needed, not tested), the
+    distribution would be expected to collapse toward 3.8 ms.
+- **At 2208 MHz the budget is the Stage 4 window:** ambient stage medians
+  are MFCC 1523 µs, inference call 1374 µs, and total 3584 µs. About 0.3 ms
+  is acquisition plumbing: driver → user ~0.1 ms, pop ~0.1 ms, and the pipe
+  and read ~0.1 ms.
+
+**Over-hop episodes** (post hoc, added after the outcome; descriptive).
+Consecutive windows with L_ad > 40 ms form an episode, and its later
+windows are catch-up behind the first. The first window's cause is
+classified from its own records:
+
+| Run | Episode (first window, windows, max L_ad) | Cause |
+|---|---|---|
+| ambient | 709 (1, 56 ms), 1933 (1, 47 ms), **7416 (11, 414 ms)** | synchronous inference call of 47.5, 44.9, **411.7 ms** |
+| ambient | 21578 (1, 42 ms), 25472 (1, 41 ms) | inference call of 39.9 and 31.2 ms (the latter at 408 MHz), plus the rest of the window |
+| ambient | 16570 (1, 43 ms), 21453 (1, 43 ms), 41260 (3, 119 ms) | **evaluator read stall:** the frame waited 39, 38, and 115 ms before `live_eval.py` read it, while `ea_capture` had popped it within 0.15 ms and the window itself took 3.5–5.6 ms |
+| injection | 629 (5, 184 ms), 708 (1, 52 ms) | inference call of 181.4, 48.1 ms |
+| repeat | 8930 (1, 70 ms), 16303 (3, 134 ms) | inference call of 67.5, 131.5 ms |
+
+- **Long synchronous inference calls recur:**
+  - Stage 4's board runs had 52–69 ms calls (5 over 40 ms in two runs).
+  - Here: 3 in 30 min of microphone, and 2 + 2 in the two injections.
+  - The largest was 411.7 ms, the longest call recorded in this
+    repository's KWS stages.
+- **They are not tied to stream content.** The two injections deliver
+  bit-identical windows, yet their long calls fell at windows 629 and 708
+  vs 8930 and 16303. Stage 4's apparently repeatable positions were
+  probably repeatable elapsed times in an unpaced loop at equal speed (not
+  tested). The cause is still unidentified.
+- **Evaluator read stalls** happen with no inference involved. The soak,
+  which runs no model, also had 10 frames read more than 5 ms late (max
+  58.7 ms). The cause is unidentified; candidates are the per-frame JSONL
+  and WAV writes to the SD card, and Python's garbage collector.
+- **The stalls are absorbed without loss, and they recover:**
+  - Frames wait in the pipe: 64 KiB is ≈ 94 frame records, ≈ 1.9 s.
+  - Behind the pipe, edge-audio's 2 s queue never held a frame.
+  - The backlog drains at ≈ 36 ms per window: 40 ms of real time minus a
+    ≈ 3.6 ms window. The 414 ms stall cleared within 11 windows (0.44 s).
+  - A stall longer than about 3.9 s (pipe plus queue) would become an
+    announced `QUEUE_OVERFLOW` loss. That bound follows from the
+    configuration and was not reached or tested.
+
+**Difference from Stage 4 on the injected reference** (per hit, both
+injections; 158 hits each):
+
+- onset → decision on the monotonic clock: median 0.764 / 0.766 s, p95
+  1.187 / 1.187 s;
+- minus Stage 4's sample-clock latency (decision − onset) / 16 kHz: median
+  **−5.5 / −4.8 ms**, p95 +3.7 / +3.1 ms, range −15.9 to +11.0 ms.
+
+That difference is L_ad minus the onset's block quantization q ∈ [0, 20 ms)
+(observed 0.06–19.75 ms), as registered. Live acquisition moves the
+end-to-end detection time by milliseconds. Stage 4's sample-clock detection
+latency (median 0.77 s) dominates.
+
+### Online = offline (rule 6): held
+
+In every pipeline run, replaying the recorded logits through the same
+detector step reproduced every state and every decision (time, class). The
+replay ran on x86-64. Float64 scores differed from the board's by at most
+8.7e-19 (ambient) and 2.2e-16 (injections), as in Stage 4. They were
+reported, not compared bit for bit.
+
+### Predictions vs outcome
+
+| Registered prediction | Outcome |
+|---|---|
+| Zero loss in every run | **Held:** 0 samples lost in 3600 s of microphone and 2 × 663.7 s of injection |
+| Capture clock within ±100 ppm of 16 kHz | **Held:** +37.4 / +36.7 ppm |
+| Ambient: zero decisions | **Held:** 0 in 1800 s, max score 0.098. The capture held no acoustic event, so this is a noise-floor result. |
+| Injection: logits bit-identical to Stage 4, identical decisions | **Held:** both runs |
+| L_ad median ≈ 4 ms | **Held:** 3.86 ms in all three runs |
+| Bimodal, p95 near 14 ms (the 408 MHz mode) | **Held:** p95 13.0–13.1 ms, the 408 MHz mode |
+| L_ad max below 80 ms | **Missed:** 414.2 / 184.0 / 134.0 ms, from inference calls up to 411.7 ms |
+| No window over 40 ms except at long inference calls | **Missed** in the ambient run: 3 of 8 episodes (5 windows) were evaluator read stalls |
+| Injected onset → decision on M minus Stage 4 latency within about −20 to +80 ms | **Held:** −15.9 to +11.0 ms |
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Pre-registration commit | `0947587` (pushed before any registered run) |
+| edge-audio | submodule `edge-audio/` @ `23b64fff2dbfac08a77179514b8b5a5d349eb5c4`; ctest 15/15 on arm64 |
+| `ea_capture` binary / source | `c25a62eb…0451` / `ea_capture.c` `8cca448b…`, `CMakeLists.txt` `899714ae…` |
+| Build image | `debian@sha256:854dd8ab…9f61` (linux/arm64): gcc 12.2.0, cmake 3.25.1, libasound2-dev 1.2.8-1+b1 |
+| Run path | `live_eval.py` `c0d3d1be…`; board script `6955cbe2…8a86` |
+| Evaluation stream / manifest | `ef9c37f1…7c44` / `13cb2d0d…f5cb` |
+| Frozen parameters / model | `2c277491…edac` / fp16 logits RKNN `d8f1bd2e…2249` |
+| Runtime library (board) | `/usr/lib/librknnrt.so` `d31fc19c…38e8` (2.3.2) |
+| Ambient delivered audio (board-side, not committed) | `07075db8…37f4` (57.6 MB) |
+| Analysis | `results_kws_stage4b_analysis.json` `386dbcff…a7b8`, rkbase `sha256:ecd5df33…4a00` |
+
+Raw records, run records, the delivered audio, and the analysis JSON stay
+out of git (`results_board_kws*`, `results_kws*`).
+
+### Played-back reference: pending operator
+
+Not run, not simulated. The instructions (above, "Played-back reference")
+were posted on issue #3.
+- **Prepared on the evaluation stream itself:** the alignment was checked
+  on a synthetic capture: the stream delayed 23.4 s, resampled +37 ppm,
+  attenuated 26 dB, with 8 LSB noise added.
+  - It recovered the offset exactly and the drift as +37.1 ppm.
+  - Probe correlations were 0.85 and 0.90, against the registered 0.3.
+- **The ambient finding sharpens what this run must show first:** that the
+  onboard microphone hears the loudspeaker at all. A capture still below
+  −60 dBFS would answer "no" before any ledger.
+
+### What this does not show
+
+- **Acoustic behavior:** the microphone's response, acoustic false
+  activations, and the played-back difference from Stage 4 are pending the
+  operator.
+- **Latency outside L_ad:** the codec's ADC and filter group delay and the
+  acoustic path are not measured. Nor is the DMA accumulation of a block's
+  earlier samples, which does not enter L_ad.
+- **Device-side times:** NOT measured. `inference_us` is synchronous call
+  wall time.
+- **A controlled-frequency latency:** the governor was `ondemand` and not
+  controllable without root. L_ad is reported per observed frequency.
+- **The cause of the long inference calls and of the evaluator read
+  stalls:** not identified.
+- **Loss behavior under a stall longer than ≈ 3.9 s:** not exercised.
+- **Long-term capture stability:** 30-minute runs only. edge-audio's own
+  4-hour soak (K-03) applies to its own target and is not claimed here.
+- **Energy:** NOT measured at any of the three boundaries.
