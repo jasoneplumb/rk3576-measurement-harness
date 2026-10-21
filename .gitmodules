@@ -1,0 +1,3 @@
+[submodule "edge-audio"]
+	path = edge-audio
+	url = https://github.com/jasoneplumb/edge-audio.git
