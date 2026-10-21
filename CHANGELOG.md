@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- NPU core-mask selection (`benchmark.py --core-mask {auto,0,1,0_1}`) with
+  requested-mask provenance; G0 finding recorded: the runtime silently
+  substitutes unsupported masks and exposes no accepted-mask query (#12).
+- Multi-context overlap experiment (`scripts/multicontext_experiment.py`,
+  #13): 5-arm matrix, randomized repeats, run/requests/analysis artifacts,
+  reproducible `--reanalyze`, host-observed overlap metric, new unit
+  tests for the analysis functions and worker error capture. Board result:
+  no observable device-side core parallelism for the tiny CNN — separate
+  cores scale 1.13× vs a 1.10× same-core control, with overlapping
+  per-repeat ranges; see `docs/results-multicontext.md`.
+
 ## [0.4.0] - 2026-10-20
 
 Runtime alignment and loaded-runtime provenance.
