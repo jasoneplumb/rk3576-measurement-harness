@@ -20,6 +20,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [board-arrival checklist](docs/board-checklist.md) ·
 [multicontext: tiny CNN](docs/results-multicontext.md) ·
 [multicontext: ResNet50](docs/results-multicontext-resnet50.md) ·
+[process-level parallelism](docs/results-process-parallelism.md) ·
 project conventions and acceptance gates in [CLAUDE.md](CLAUDE.md).
 
 ## Host Phase A: run on x86_64 Linux with Docker or Podman
@@ -42,6 +43,7 @@ Expected files: `artifacts/{small_cnn.onnx,input.npy,reference.npy,model_manifes
 make convert-build         # optional conversion image (large download)
 make convert               # ONNX -> small_cnn_rk3576.rknn, prints SHA256
 make resnet50              # pinned zoo ResNet50 -> resnet50_rk3576.rknn + input/reference/tolerance (#17)
+make rknn-benchmark        # unmodified vendor rknn_benchmark v2.3.2 for the board (arm64 container, #18)
 ```
 
 This downloads extra Rockchip/PyTorch dependencies. If conversion fails: capture complete logs and tool versions; **do not change opset, layout, or quantization and proceed silently.** RKNN conversion is a separate gate. This initial model is intentionally not quantized.
