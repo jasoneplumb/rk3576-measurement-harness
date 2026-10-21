@@ -1,0 +1,126 @@
+{
+  "parameters": {
+    "window_samples": 16000,
+    "hop_samples": 640,
+    "smoothing_windows": 5,
+    "threshold": 0.85,
+    "refractory_samples": 32000
+  },
+  "score": "float64 host softmax of the 12 logits; mean over the last smoothing_windows windows; score = the largest mean among the ten keyword classes, class = its argmax",
+  "decision": "fire when score >= threshold and at least refractory_samples have passed since the previous decision (any class); an undefined window (max sample <= 0) clears the smoothing history; no decision until smoothing_windows defined windows are buffered",
+  "grid": {
+    "smoothing_windows": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8
+    ],
+    "threshold": [
+      0.5,
+      0.6,
+      0.7,
+      0.8,
+      0.85,
+      0.9,
+      0.95,
+      0.98,
+      0.99
+    ],
+    "refractory_s": [
+      0.5,
+      1.0,
+      1.5,
+      2.0
+    ]
+  },
+  "objective": "minimize misses + false activations on the development stream (host fp32); ties: lower median latency, then higher threshold, then longer refractory, then fewer smoothing windows",
+  "grid_csv": "docs/kws_stage4/dev_grid.csv",
+  "grid_csv_sha256": "f618859a4b94713ea1c9c052b5231afa1cd1c618038a9c91feb51f703def6988",
+  "tuned_on": {
+    "stream": "dev",
+    "wav_sha256": "bbbde81867cdf73f67b27cc0ec4535f83f6c4208751661fc26056222815f811d",
+    "run_dir": "results_kws_stage4_dev_host",
+    "rows_sha256": "8eb59d05ef0766e15d9768d15224a6a8f4443248df2289771ee1d0c725e27110",
+    "model_sha256": "f54e2f32e6bf603857cd38f8547d3a4a7aeb84132b91cf4267762d22780be1de",
+    "backend": "ort"
+  },
+  "dev_result": {
+    "positives": 200,
+    "hits": 173,
+    "misses": {
+      "k": 27,
+      "n": 200,
+      "rate": 0.135,
+      "wilson95": [
+        0.09446570454787906,
+        0.18929138370752552
+      ]
+    },
+    "missed_segments": [
+      5,
+      17,
+      29,
+      63,
+      89,
+      108,
+      164,
+      186,
+      252,
+      268,
+      287,
+      301,
+      328,
+      332,
+      353,
+      365,
+      393,
+      435,
+      439,
+      467,
+      473,
+      489,
+      511,
+      536,
+      563,
+      585,
+      593
+    ],
+    "false_activations": {
+      "count": 8,
+      "hours": 0.18436085069444444,
+      "per_hour": 43.393160586240846,
+      "poisson95_per_hour": [
+        18.734086785446625,
+        85.50182514789364
+      ]
+    },
+    "false_activations_by_kind": {
+      "negative_word": 2,
+      "wrong_class": 6
+    },
+    "latency_onset_to_decision": {
+      "n": 173,
+      "median_s": 0.76625,
+      "p95_s": 1.138125,
+      "min_s": 0.363125,
+      "max_s": 1.4593125,
+      "mean_s": 0.7821383670520232
+    },
+    "latency_clip_end_to_decision": {
+      "n": 173,
+      "median_s": -0.23375,
+      "p95_s": 0.138125,
+      "min_s": -0.636875,
+      "max_s": 0.4593125,
+      "mean_s": -0.21786163294797686
+    },
+    "decisions": 181,
+    "refractory_exposed": {
+      "hits": 95,
+      "misses": 16
+    }
+  }
+}

@@ -23,12 +23,19 @@ KWS_STAGE3_HOST  := results_kws_stage3_host
 KWS_STAGE3_RUNS  := $(foreach p,a72 a53 unpinned,$(KWS_STAGE3_BOARD)_$(p) $(KWS_STAGE3_BOARD)_$(p)_repeat)
 # board runs join the analysis once pulled (host-only before the board run)
 KWS_STAGE3_BOARD_ARGS = $(if $(wildcard $(KWS_STAGE3_BOARD)_a72),--board $(KWS_STAGE3_RUNS) --stage2-board $(KWS_STAGE2_BOARD)_fp16)
+KWS_STAGE4_BOARD := results_board_kws_stage4
+KWS_STAGE4_HOST  := results_kws_stage4_host
+# single-threaded NumPy front end, as Stage 3
+STREAM_RUN = docker run --rm --platform $(PLATFORM) -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 \
+             -e CONTAINER_IMAGE=$(IMAGE) -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(IMAGE))" \
+             -v "$(CURDIR)":/work -w /work $(IMAGE) python3 scripts/stream_eval.py --mode run --backend ort \
+             --model artifacts/kws_ref_model_logits.onnx
 DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE=$(1) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze rknn-benchmark clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze rknn-benchmark clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -174,8 +181,29 @@ kws-stage3-analyze: ## Issue #3 Stage 3: contracts F and L, latency split from h
 	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/pipeline_eval.py --mode analyze \
 		--host $(KWS_STAGE3_HOST) $(KWS_STAGE3_HOST)_repeat $(KWS_STAGE3_BOARD_ARGS) --out results_kws_stage3_analysis.json
 
+kws-stage4-streams: ## Issue #3 Stage 4 (after kws-stage3-clips): pinned dev + eval streams -> artifacts/kws_stage4/, manifests -> docs/kws_stage4/
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/kws_corpus.py --stage fetch
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/stream_eval.py --mode build
+
+kws-stage4-dev: ## Issue #3 Stage 4: ORT fp32 over the DEVELOPMENT stream (logits only) -> results_kws_stage4_dev_host/
+	$(STREAM_RUN) --stream dev --out results_kws_stage4_dev_host
+
+kws-stage4-tune: ## Issue #3 Stage 4: detection-parameter grid on the dev run -> docs/kws_stage4/frozen_parameters.json
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/stream_eval.py --mode tune --run results_kws_stage4_dev_host
+
+kws-stage4-host: ## Issue #3 Stage 4 (after the freeze): ORT fp32 over the EVALUATION stream, invocation + repeat
+	for d in $(KWS_STAGE4_HOST) $(KWS_STAGE4_HOST)_repeat; do \
+		$(STREAM_RUN) --stream eval --params docs/kws_stage4/frozen_parameters.json --out $$d || exit 1; \
+	done
+
+kws-stage4-analyze: ## Issue #3 Stage 4: ledger, misses, false activations/h, latency, host vs board -> results_kws_stage4_analysis.json
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/stream_eval.py --mode analyze \
+		--host $(KWS_STAGE4_HOST) $(KWS_STAGE4_HOST)_repeat \
+		$(if $(wildcard $(KWS_STAGE4_BOARD)),--board $(KWS_STAGE4_BOARD) $(KWS_STAGE4_BOARD)_repeat) \
+		--out results_kws_stage4_analysis.json
+
 rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2) for the board -> artifacts/
 	./scripts/build_rknn_benchmark.sh
 
 clean:
-	rm -rf artifacts results results_repeat results_kws_host results_kws_logits_host results_kws_stage2_host_* results_kws_stage3_host* conversion_logs
+	rm -rf artifacts results results_repeat results_kws_host results_kws_logits_host results_kws_stage2_host_* results_kws_stage3_host* results_kws_stage4_* conversion_logs

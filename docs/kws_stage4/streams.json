@@ -1,0 +1,97 @@
+{
+  "archives": {
+    "speech_commands_v0.02.tar.gz": {
+      "url": "http://download.tensorflow.org/data/speech_commands_v0.02.tar.gz",
+      "size": 2428923189,
+      "sha256": "af14739ee7dc311471de98f5f9d2c9191b18aedfe957f4a6ff791c709868ff58"
+    },
+    "speech_commands_test_set_v0.02.tar.gz": {
+      "url": "http://download.tensorflow.org/data/speech_commands_test_set_v0.02.tar.gz",
+      "size": 112563277,
+      "sha256": "cc2a00c1147c2254e9be3fa0f779d8c17421dc349b86366567a8edfa9acd51df"
+    }
+  },
+  "excluded": {
+    "kws01_clips": 1000,
+    "clips_sha256": "59f99a0330ec5b6dacd3a47a3959c267697b71dbc02ef0860a91cdb2629dd889"
+  },
+  "window_samples": 16000,
+  "hop_samples": 640,
+  "sample_rate": 16000,
+  "split": {
+    "seed": 4,
+    "rule": "speakers of the non-kws01 word clips and the non-kws01 _silence_ clips, each sorted and permuted by one RandomState(seed) in that order; first half dev, second half eval. Each _background_noise_ file: first half of its samples dev, second half eval",
+    "speakers": {
+      "dev": 118,
+      "eval": 119
+    },
+    "silence_clips": {
+      "dev": 164,
+      "eval": 164
+    }
+  },
+  "silence_clips_that_are_exact_noise_cuts": 0,
+  "composition": {
+    "positives_per_keyword": 20,
+    "negatives": 100,
+    "noise_section_samples": [
+      16000,
+      24000
+    ],
+    "fillers": "every silence clip of the stream and every noise section of its noise halves, each used once"
+  },
+  "streams": {
+    "dev": {
+      "seed": 5,
+      "samples": 10619185,
+      "seconds": 663.6990625,
+      "windows": 16568,
+      "segments": {
+        "positive": 200,
+        "negative": 100,
+        "silence": 164,
+        "noise": 157
+      },
+      "seconds_by_kind": {
+        "positive": 200.0,
+        "negative": 100.0,
+        "silence": 164.0,
+        "noise": 199.6990625
+      },
+      "speakers": 95,
+      "wav": "artifacts/kws_stage4/dev_stream.wav",
+      "wav_sha256": "bbbde81867cdf73f67b27cc0ec4535f83f6c4208751661fc26056222815f811d",
+      "pcm_sha256": "7fae897e0ca02f7ced49ff4637d5bc65fc238e78bda35913542e63b0a6273300",
+      "segments_csv": "docs/kws_stage4/dev_segments.csv",
+      "segments_csv_sha256": "8fbc750879b165e4245b32060a6635eac36cda299b8dd7d157b20c9b82be7c2e"
+    },
+    "eval": {
+      "seed": 6,
+      "samples": 10619186,
+      "seconds": 663.699125,
+      "windows": 16568,
+      "segments": {
+        "positive": 200,
+        "negative": 100,
+        "silence": 164,
+        "noise": 158
+      },
+      "seconds_by_kind": {
+        "positive": 200.0,
+        "negative": 100.0,
+        "silence": 164.0,
+        "noise": 199.699125
+      },
+      "speakers": 92,
+      "wav": "artifacts/kws_stage4/eval_stream.wav",
+      "wav_sha256": "ef9c37f13f7140abad9c17b231dc6ae60780f782e030944f0647e86d488c7f44",
+      "pcm_sha256": "edeb8e044766eba3a722107a270c212ea7b9fce97a85b3390d7c02c7f2601aad",
+      "segments_csv": "docs/kws_stage4/eval_segments.csv",
+      "segments_csv_sha256": "13cb2d0d11a95740472fd013ca2e0d7bdeb4e67f26e95dac48b25b2e5d12f5cb"
+    }
+  },
+  "disjoint": {
+    "shared_sources": 0,
+    "shared_speakers": 0
+  }
+}

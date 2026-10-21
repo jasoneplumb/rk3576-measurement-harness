@@ -82,6 +82,37 @@ All notable changes to this project are documented here. The format follows
       split.
   - `scripts/kws_stage3_board.sh` holds the board protocol: A72, A53, and
     unpinned placements, each with an invocation and a repeat.
+- KWS Stage 4 (#3): a deterministic-playback streaming pipeline. The
+  parameters, decision rules, and expected-events manifest were frozen and
+  pushed before any evaluation-stream run.
+  - **One timestamp domain:** detection latency is measured on the stream's
+    sample clock, from event onset to the end sample of the deciding
+    window. Wall-clock stage times are recorded separately and never enter
+    it.
+  - `make kws-stage4-streams` builds two disjoint, byte-reproducible streams
+    of 663.7 s each from the TFDS-pinned archives. kws01 is excluded.
+    - They are split by speaker, by silence clip, and by noise-recording
+      half.
+    - Each holds 200 keyword positives, 100 `_unknown_` negatives, 164
+      `_silence_` clips, and about 200 s of `_background_noise_` sections.
+    - The committed manifests and hashes are in `docs/kws_stage4/`.
+  - `scripts/stream_eval.py` adds four modes:
+    - `build`: constructs both streams;
+    - `run`: a file-fed ring buffer and a 1 s window every 40 ms through
+      Stage 3's MFCC and model, then a host softmax and the detector
+      (smoothing, threshold, refractory), with per-window raw rows and a
+      verified CPU affinity;
+    - `tune`: the parameter grid, on the development stream only;
+    - `analyze`: the per-event ledger, misses (Wilson), false activations
+      per hour (exact Poisson), the latency distribution, host vs board
+      (exact McNemar), determinism, and throughput.
+  - Frozen on the development stream: smoothing 5 windows, threshold 0.85,
+    refractory 2.0 s (`docs/kws_stage4/frozen_parameters.json`).
+  - `scripts/kws_stage4_board.sh` holds the board protocol: two A72-pinned
+    invocations over the evaluation stream.
+  - Post hoc, analysis side only: a per-miss cause breakdown, the
+    aligned-window model accuracy, and an online-vs-offline breakdown
+    (states, decision times and classes, float64 score differences).
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
@@ -138,6 +169,27 @@ All notable changes to this project are documented here. The format follows
     distinguished from A72.
   - **Correction to Stage 2:** RKNNLite logs an NCHW→NHWC input conversion
     on every call. It lies inside `inference_us` in both stages.
+- KWS Stage 4 result (`docs/results-kws-stage4.md`):
+  - **Board fp16 = host fp32, decision for decision,** on the 663.7 s
+    evaluation stream. Both invocations on each side were bit-identical.
+  - **Missed detections:** 42/200 = 21.0% (Wilson [15.9, 27.2]%).
+  - **False activations:** 17 = 92/h (Poisson [54, 148]/h). Ten were
+    wrong-class during a keyword and seven came on unknown words; none came
+    on silence or noise.
+  - **Detection latency** (onset → decision, stream sample clock): median
+    0.769 s, p95 1.196 s.
+  - **The predictions missed:** misses came in above the predicted ~9–19%
+    (dev 13.5%), and false activations at 17 against dev's 8. No dev-vs-eval
+    difference is claimed.
+  - **Model vs detector** (post hoc): the clip-aligned window is correct on
+    182/200 (91.0%). 26 of the 42 misses are clips the model classifies
+    correctly but whose smoothed score stayed below the 0.85 threshold.
+  - **Throughput:** 274–277 windows/s on A72 against the 25 required, so 11×
+    real time. MFCC is still the largest stage. 3–4 inference calls per
+    invocation exceeded 40 ms, at repeatable stream positions.
+  - **Decision rule 3 failed as written on the board:** the float64 scores
+    differ from the x86-64 replay by ≤ 2.2e-16. Every state, decision time,
+    and class is identical.
 
 ## [0.5.0] - 2026-10-21
 
