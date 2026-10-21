@@ -459,8 +459,7 @@ def feature_checks(feats, tf32, tf64, atol, subset_rows):
             'vs_tf32': {'elements_identical': int((first == ref32).sum()), 'elements': int(first.size),
                         'max_abs_difference': float(np.abs(first - ref32).max())},
             'vs_tf64': {'max_abs_difference': float(np.abs(first - ref64).max()),
-                        'max_over_float32_half_ulp': float(
-                            (np.abs(first - ref64) / (np.spacing(np.abs(ref64).astype(np.float32)) / 2)).max())},
+                        'elements_equal_to_tf64_rounded_to_float32': int((first == ref64.astype(np.float32)).sum())},
             'tf32_vs_tf64_on_subset_max_abs': float(np.abs(ref32 - ref64).max())}
 
 
