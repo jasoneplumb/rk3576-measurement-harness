@@ -41,12 +41,16 @@ class TestJustify(unittest.TestCase):
         self.assertTrue(b['simulator_vs_reference']['top1_match'])
 
     def test_rejects_tolerance_that_cannot_discriminate(self):
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, 'exceeds'):
             justify(self.REF + np.array([0.0, 0.0, 1.0, 0.0]), self.REF)  # atol 4 > 2.5
 
     def test_rejects_top1_disagreement(self):
-        with self.assertRaises(SystemExit):
-            justify(np.array([0.0, 10.0, -3.0, 10.1], np.float32), self.REF)
+        # near-tie: a 0.01 deviation (atol 0.04, well under 25% of peak) flips
+        # top-1, so only the top-1 branch can reject
+        ref = np.array([0.0, 10.0, -3.0, 9.99], np.float32)
+        sim = np.array([0.0, 9.99, -3.0, 10.0], np.float32)
+        with self.assertRaisesRegex(SystemExit, 'top-1'):
+            justify(sim, ref)
 
 
 class TestNormalize(unittest.TestCase):
