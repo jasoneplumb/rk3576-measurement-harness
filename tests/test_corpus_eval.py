@@ -9,8 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 import numpy as np
 
 from corpus_eval import (accuracy, clip_tolerance, confusion_matrix, contract_l, contract_p,
-                         mcnemar_exact, paired, per_class_recall, per_clip, summarize_contract,
-                         top1_margin, wilson_interval)
+                         mcnemar_exact, paired, per_class_recall, per_clip, softmax_output_post_hoc,
+                         summarize_contract, top1_margin, wilson_interval)
 from fp16_output_stage import FP16_MIN_NORMAL
 
 
@@ -180,6 +180,25 @@ class TestPerClip(unittest.TestCase):
         self.assertEqual(s['failed_top1_only'], [1])
         self.assertEqual(s['failed_top1_only_near_tie'], [1])
         self.assertAlmostEqual(s['max_error_over_atol']['max'], 10.0)
+
+
+class TestSoftmaxPostHoc(unittest.TestCase):
+    def test_bands_floor_modes_and_envelope(self):
+        p = np.array([[0.9995, 0.0004, 1e-7, 1e-7],      # saturated: tiny classes floored
+                      [0.7, 0.29999, 1e-5, 1e-6]])      # unsaturated: subnormal outputs
+        out = p.astype(np.float16).astype(np.float64)
+        out[0, 2:] = FP16_MIN_NORMAL
+        out[1, 0] -= 0.01                                # 1.4% low: violates one ULP
+        r = softmax_output_post_hoc(out, p, [0.05, 0.05])
+        self.assertEqual(r['violating_elements'], 1)
+        self.assertEqual(r['violations_by_reference_probability']['at_least_0.5']['violations'], 1)
+        b = r['below_min_normal']
+        self.assertEqual((b['clips_floored'], b['clips_subnormal'], b['clips_both']), (1, 1, 0))
+        self.assertEqual((b['output_min_normal'], b['output_subnormal']), (2, 2))
+        self.assertEqual(r['clips_within_contract_L_envelope'], 2)
+        self.assertEqual(r['peak']['clips_output_below_reference'], 1)
+        z = np.log(p)
+        self.assertIn('vs_softmax_of_board_fp16_logits', softmax_output_post_hoc(out, p, [0.05, 0.05], z))
 
 
 if __name__ == '__main__':

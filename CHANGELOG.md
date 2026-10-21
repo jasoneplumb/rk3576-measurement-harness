@@ -40,6 +40,26 @@ All notable changes to this project are documented here. The format follows
   output bound max(2⁻¹⁴, ulp₁₆(p)), an output-stage description, and a probe
   analysis CLI.
 - `probe_output.py --record-outputs` stores each call's output vector.
+- KWS Stage 2 (#3): a fixed corpus, pre-registered and pushed before its
+  board run.
+  - `make kws-corpus` fetches Speech Commands v2 in-container, pinned to
+    TFDS `checksums.tsv`. It rebuilds MLPerf Tiny's `kws01` list (the first
+    1000 TFDS test clips) without TFDS, verified against all 1000 upstream
+    labels. It generates MFCC features once with the reference TF ops.
+    These agree with upstream's int8 EEMBC bins within 1 LSB on every
+    element.
+  - The same target draws a train-split int8 calibration set (10 per class,
+    seed 2) (`scripts/kws_corpus.py`).
+  - `make kws-i8` converts the logits model with `convert_rknn.py
+    --dataset`.
+  - `scripts/corpus_eval.py` adds four modes:
+    - `run`: ORT/RKNNLite over the corpus, raw rows only;
+    - `host`: per-clip fp32 references;
+    - `contract`: simulator-derived per-clip contract L tolerances;
+    - `analyze`: Wilson intervals, exact McNemar, confusion matrices,
+      contracts L and P per clip.
+  - `simulator_tolerance.rk3576_simulator()` builds once for many
+    inferences, fp16 or int8.
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
@@ -67,6 +87,20 @@ All notable changes to this project are documented here. The format follows
   - **Timing:** calls without the softmax op were 150–187 µs faster than an
     A–B–A same-session control (run medians 1110–1130 vs 1280–1298 µs). This
     is host-observed call wall time.
+- KWS Stage 2 board result (`docs/results-kws-stage2.md`):
+  - **Accuracy on kws01 (1000 clips):** host fp32 and board fp16 both score
+    919/1000 = 91.9% (Wilson 95% [90.0, 93.4]%), with identical top-1 on
+    every clip.
+  - **int8:** 914/1000 [89.5, 93.0]%, with 993/1000 agreement. It is not
+    different from host (exact McNemar p = 0.0625).
+  - **Contract L passed** per clip on all 1000 clips and 6000 calls.
+  - **Contract P failed** its first independent test (349/1000 clips). It
+    bounds only the output representation, while upstream fp16 logit error
+    reaches ~4% relative in probability.
+  - The 2⁻¹⁴ output floor occurs only on saturated clips (peak ≳ 0.999);
+    the others emit fp16 subnormals.
+  - The board's fp16 logits exceed the simulator's deviation on 281 clips,
+    by up to 2.6×. The simulator is a scale, not a bound.
 
 ## [0.5.0] - 2026-10-21
 

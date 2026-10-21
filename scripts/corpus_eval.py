@@ -32,7 +32,8 @@ import numpy as np
 
 from benchmark import (OrtBackend, RknnBackend, evaluate, git_provenance, host_provenance, loadavg,
                        percentiles, resolved_packages, sha, timed_iteration)
-from fp16_output_stage import check_fp16_softmax, fp16_rounding_floor, softmax
+from fp16_output_stage import (FP16_MIN_NORMAL, check_fp16_softmax, fp16_rounding_floor, fp16_softmax_bound,
+                               fp16_ulp, softmax)
 from prepare_kws import LABELS
 from simulator_tolerance import MAX_FRACTION_OF_PEAK, choose_atol
 
@@ -161,6 +162,58 @@ def contract_p(out, p):
     r = check_fp16_softmax(out, p)
     return {**r, 'pass': r['correct'],
             'elements_within_bound': bool(r['finite'] and r['shape_ok'] and r['max_error_over_bound'] <= 1)}
+
+
+def softmax_output_post_hoc(out, p, atol, board_logits=None):
+    """POST HOC, written after the Stage 2 board data had been seen: where
+    contract P's element bound fails and how the fp16 softmax represents
+    probabilities below the minimum normal. Describes only; no verdict changes.
+    out, p: [clips, k] board fp16 softmax outputs and fp32 probabilities;
+    atol: per-clip contract L tolerances; board_logits: the fp16 logits
+    model's board outputs on the same clips (a different RKNN build)."""
+    out, p = np.asarray(out, np.float64), np.asarray(p, np.float64)
+    bound = fp16_softmax_bound(p)
+    err = np.abs(out - p)
+    viol = err > bound
+    bands = (('below_min_normal', p < FP16_MIN_NORMAL),
+             ('min_normal_to_0.01', (p >= FP16_MIN_NORMAL) & (p < 0.01)),
+             ('0.01_to_0.5', (p >= 0.01) & (p < 0.5)), ('at_least_0.5', p >= 0.5))
+    below = p < FP16_MIN_NORMAL
+    floored = below & (out == FP16_MIN_NORMAL)
+    subnormal = below & (out > 0) & (out < FP16_MIN_NORMAL)
+    rows = np.arange(len(p))
+    peak = p.argmax(1)
+    peak_p, peak_out = p[rows, peak], out[rows, peak]
+    steps = (peak_out - peak_p) / fp16_ulp(peak_p)
+    clip_floor, clip_sub = floored.any(1), subnormal.any(1)
+    envelope = p * np.expm1(2 * np.asarray(atol, np.float64))[:, None] + bound
+    result = {
+        'elements': int(p.size), 'violating_elements': int(viol.sum()),
+        'violations_by_reference_probability': {n: {'elements': int(m.sum()), 'violations': int((viol & m).sum())}
+                                                for n, m in bands},
+        'violating_relative_error': None if not viol.any() else {
+            'median': float(np.median((err / p)[viol])), 'max': float((err / p)[viol].max())},
+        'clips_within_contract_L_envelope': int((err <= envelope).all(1).sum()),
+        'below_min_normal': {'elements': int(below.sum()), 'output_min_normal': int(floored.sum()),
+                             'output_subnormal': int(subnormal.sum()), 'output_zero': int((below & (out == 0)).sum()),
+                             'output_above_min_normal': int((below & (out > FP16_MIN_NORMAL)).sum()),
+                             'clips_floored': int(clip_floor.sum()), 'clips_subnormal': int(clip_sub.sum()),
+                             'clips_both': int((clip_floor & clip_sub).sum()),
+                             'floored_clips_min_peak': float(peak_p[clip_floor].min()) if clip_floor.any() else None,
+                             'subnormal_clips_max_peak': float(peak_p[clip_sub].max()) if clip_sub.any() else None,
+                             'clips_peak_above_0.999': int((peak_p > 0.999).sum()),
+                             'clips_peak_above_0.999_floored': int((clip_floor & (peak_p > 0.999)).sum())},
+        'peak': {'clips_output_below_reference': int((peak_out < peak_p).sum()),
+                 'violations': int(viol[rows, peak].sum()),
+                 'error_in_fp16_ulps': {'median': float(np.median(steps)),
+                                        'p5': float(np.percentile(steps, 5)), 'p95': float(np.percentile(steps, 95))}},
+        'output_sum': {'min': float(out.sum(1).min()), 'max': float(out.sum(1).max())}}
+    if board_logits is not None:
+        q = np.stack([softmax(z) for z in board_logits])
+        ratio = np.abs(out - q) / fp16_softmax_bound(q)
+        result['vs_softmax_of_board_fp16_logits'] = {
+            'clips_within_bound': int((ratio <= 1).all(1).sum()), 'max_error_over_bound': float(ratio.max())}
+    return result
 
 
 def per_clip(calls, evaluate_call):
@@ -345,8 +398,11 @@ def analyze(a):
     ref = np.load(HOST_LOGITS, allow_pickle=False).astype(np.float64)
     probs = np.load(HOST_PROBS, allow_pickle=False).astype(np.float64)
     sim_i8 = np.load(SIM_I8, allow_pickle=False)
+    sim_fp16 = np.load(SIM_FP16, allow_pickle=False).astype(np.float64)
     host_top1 = ref.argmax(1).tolist()
     pinned = basis['measured_artifacts']
+    atol = [c['atol'] for c in basis['clips']]
+    board_logits = None
     result = {'host_fp32': {'accuracy': accuracy(labels, host_top1),
                             'confusion': confusion_matrix(labels, host_top1)}}
     result['host_fp32']['per_class_recall'] = per_class_recall(result['host_fp32']['confusion'])
@@ -371,14 +427,23 @@ def analyze(a):
              'disagreements_with_host': disagreements(clips, labels, host_top1, top1, ref),
              'latency': latency}
         if name == 'board_fp16':
-            atol = [c['atol'] for c in basis['clips']]
+            board_logits = calls[0]
             ev = per_clip(calls, lambda i, out: contract_l(out, ref[i], atol[i]))
             r['contract_L'] = summarize_contract(ev, basis, 'error_over_atol')
+            b = calls[0].astype(np.float64)
+            board_dev, sim_dev = np.abs(b - ref).max(1), np.abs(sim_fp16 - ref).max(1)
+            r['vs_simulator_fp16'] = {  # descriptive: the simulator is a scale, not a bound
+                'elements_identical': int((b == sim_fp16).sum()), 'elements': int(b.size),
+                'clips_identical': int((b == sim_fp16).all(1).sum()),
+                'max_abs_difference': float(np.abs(b - sim_fp16).max()),
+                'clips_board_deviation_above_simulator': int((board_dev > sim_dev).sum()),
+                'max_board_over_simulator_deviation': float((board_dev / sim_dev).max())}
         elif name == 'board_fp16_softmax':
             ev = per_clip(calls, lambda i, out: contract_p(out, probs[i]))
             r['contract_P'] = summarize_contract(ev, basis, 'max_error_over_bound')
             r['contract_P']['clips_elements_within_bound'] = proportion(
                 sum(all(c['elements_within_bound'] for c in e['calls']) for e in ev), len(ev))
+            r['contract_P_post_hoc'] = softmax_output_post_hoc(calls[0], probs, atol, board_logits)
         else:
             err = np.max(np.abs(calls[0].astype(np.float64) - ref), axis=1)
             r['logits_max_abs_error_vs_host'] = {'median': float(np.median(err)),
