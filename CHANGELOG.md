@@ -123,6 +123,21 @@ All notable changes to this project are documented here. The format follows
     the others emit fp16 subnormals.
   - The board's fp16 logits exceed the simulator's deviation on 281 clips,
     by up to 2.6×. The simulator is a scale, not a bound.
+- KWS Stage 3 board result (`docs/results-kws-stage3.md`):
+  - **Contract F passed:** 100/100 held-out clips, on all 18 board
+    extractions and 6 host extractions. The worst element was 0.07 of
+    atol 0.002. NumPy matches TF float64 to 3.7e-6.
+  - **Contract L passed** on the board-extracted features: all 1800 calls,
+    worst 0.45 atol_i.
+  - **Latency split** (pass medians):
+    - A72: MFCC 1373–1531 µs vs inference call 1140–1299 µs;
+    - A53: 2488–2550 vs 2103–2199 µs.
+    - Feature extraction is the largest stage. The CPU front end is ~60%
+      of per-clip wall time.
+  - **Placement:** every stage is 1.4–1.8× slower on A53. Unpinned is not
+    distinguished from A72.
+  - **Correction to Stage 2:** RKNNLite logs an NCHW→NHWC input conversion
+    on every call. It lies inside `inference_us` in both stages.
 
 ## [0.5.0] - 2026-10-21
 

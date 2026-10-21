@@ -166,6 +166,19 @@ applied per clip to the 1000-clip kws01 corpus, before its board run.
 - **Accuracy:** host fp32 and board fp16 classify every clip identically,
   at 91.9%.
 
+**Stage 3 (done, `docs/results-kws-stage3.md`).** Feature extraction moved
+onto the board, from 100 pinned kws01 WAVs (a seeded subset).
+- **Extractor:** `scripts/mfcc.py` reproduces the TF MFCC graph in NumPy
+  alone, in float64, so the board needs no new package.
+- **Contract F:** atol 0.002, derived before any subset data from TF's own
+  float32-vs-float64 error on the 900 other clips. It was **passed** on
+  every clip and extraction (worst 0.07 atol), and it rejects three
+  plausible wrong front ends.
+- **Contract L:** passed on the board-extracted features.
+- **Latency split:** MFCC takes longer than the inference call at every CPU
+  placement. The CPU front end is ~60% of per-clip wall time, and every
+  stage is 1.4–1.8× slower on the A53 cluster.
+
 ## Out of scope for this slice (issue stubs to file later)
 
 Each item is a separate issue when its stage starts. None is started here.
@@ -204,7 +217,7 @@ No energy figure, estimate, or proxy is reported anywhere in this slice.
 | **0 (done, #26)** | Model-only DS-CNN through the existing pathway, one stored input | Board inference-call wall-time distribution (3 runs + 1 repeat invocation) and the output checked against the contract fixed beforehand |
 | **1 (done)** | Correctness contract that fits the NPU's fp16 output (from the Stage 0 finding): logits-level comparison (softmax removed or evaluated host-side) and/or an analytically derived fp16 floor, **fixed before its board run** | Board output within the new contract on the stored input; documented fp16 behavior of the output stage (min-normal floor, near-1.0 resolution). **Result:** logits contract passed (1.09e-2 vs atol 0.05, all 1200 samples). The floor applies to all 11 sub-normal classes, and the peak lands one step below 1.0. Without softmax the call is ~150–190 µs faster (host-observed). See `docs/results-kws-stage1.md` |
 | **2 (done)** | Fixed corpus: MLPerf Tiny's `kws01` test-file list (Speech Commands v2 test split), features generated once, SHA256-pinned; fp32 and i8 RKNN variants. Correctness uses Stage 1's contract L per clip; contract P gets its first independent test | Top-1 accuracy, host fp32 vs board, on the identical corpus, with a binomial confidence interval; per-class confusion. **Result:** host fp32 and board fp16 both 919/1000 (Wilson 95% [90.0, 93.4]%), identical top-1 on every clip; board int8 914/1000 [89.5, 93.0]%, 993/1000 agreement, not different from host (exact McNemar p = 0.0625). Contract L passed on all 1000 clips; contract P failed its independent test (349/1000 clips), because it omits the upstream fp16 logit error. See `docs/results-kws-stage2.md` |
-| 3 | On-board feature extraction (MFCC from pinned WAV clips) as a timed stage | Per-stage latency split (feature extraction vs inference call); features equivalent to the TensorFlow pipeline within a justified tolerance |
+| **3 (done)** | On-board feature extraction (MFCC from pinned WAV clips) as a timed stage | Per-stage latency split (feature extraction vs inference call); features equivalent to the TensorFlow pipeline within a justified tolerance. **Result:** a NumPy-only MFCC (`scripts/mfcc.py`) met contract F (atol 0.002, from TF's own float32 error) on 100/100 held-out clips, worst 0.07 atol, on host and board; contract L passed on all 1800 board calls. MFCC pass medians were 1373–1531 µs on A72 and 2488–2550 µs on A53, against inference-call medians of 1140–1299 and 2103–2199 µs: feature extraction is the largest stage. See `docs/results-kws-stage3.md` |
 | 4 | Deterministic-playback streaming pipeline: file-fed ring buffer, sliding window, detection logic; corpus concatenated from positives, negatives, silence, and noise | Detection latency distribution (event onset → decision, one defined timestamp domain), missed detections, false activations per hour |
 | 4b | Live microphone acquisition replacing playback (stub 1) | Acquisition-to-decision latency, and the difference from Stage 4 on a played-back reference signal |
 | 5 | Energy instrumentation, boundary 3 first (stub 3) | Whole-device energy per hour of continuous listening and per inference window, labeled with its boundary; boundaries 1–2 stay NOT measured until hardware supports them |
