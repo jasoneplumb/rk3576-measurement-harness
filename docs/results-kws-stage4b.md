@@ -1020,9 +1020,10 @@ xrun handling). Every registered rule is unchanged.
   - The 72-sample stop loss of the unpadded probes did not recur here. Not
     explained.
 - **The decisions differ because the window grid moved, not the samples.**
-  - The stream started at capture sample 91,229 ≡ −349 (mod 640). Every
-    window therefore ends 291 samples (18.19 ms) later in the stream than a
-    Stage 4 window, and sees different samples, so the logits differ.
+  - The stream started at capture sample 91,229 ≡ 349 (mod 640). A window
+    ending at capture sample 640·m therefore ends at stream sample
+    640·m − 91,229 ≡ 291 (mod 640): 291 samples (18.19 ms) after a Stage 4
+    window end. It sees different samples, so the logits differ.
   - All 157 both-hit differences are exactly 291 + 640·k samples:
     - k = 0 (+18.19 ms): 60;
     - k = −1 (−21.81 ms): 51;

@@ -286,8 +286,8 @@ All notable changes to this project are documented here. The format follows
     - misses 36/200 = 18.0% vs Stage 4's 42 (exact McNemar p = 0.070);
     - false activations 12 vs 17 (p = 0.46);
     - both-hit latency +18.19 ms median, exactly the window-grid phase
-      (offset 91,229 ≡ −349 mod 640); 111/157 decide at the nearest grid
-      window;
+      (offset 91,229 ≡ 349 mod 640, so window ends fall at stream samples
+      ≡ 291 mod 640); 111/157 decide at the nearest grid window;
     - L_ad median 3.86 ms, max 105 ms;
     - capture clock +37.39 ppm against `CLOCK_MONOTONIC`.
   - **The SAI is faithful only at 2 channels on both sides.** Mono playback
