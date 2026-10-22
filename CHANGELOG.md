@@ -276,7 +276,7 @@ All notable changes to this project are documented here. The format follows
   - **Difference from Stage 4 on the injected reference:** −15.9 to +11.0
     ms per hit (median −5 ms).
   - **Played-back reference, acoustic:** four operator attempts, all
-    rejected by the registered alignment rule (probe scores 0.035–0.144 vs
+    rejected by the registered alignment rule (probe scores 0.032–0.144 vs
     0.3). The onboard microphone heard a loudspeaker once (−24.2 dBFS, both
     PGAs at step 8, `Headset Mic` off).
 - KWS Stage 4b addendum (`docs/results-kws-stage4b.md`):
