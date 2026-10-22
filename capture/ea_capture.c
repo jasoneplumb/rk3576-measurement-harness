@@ -373,6 +373,8 @@ static void *wav_adapter(void *arg)
         struct timespec ts = { due / 1000000000, due % 1000000000 };
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR && !g_stop)
             ;
+        if (g_stop) /* a requested stop cut the sleep short: never release a block early */
+            break;
         int64_t t_acq = mono_ns();
         push_block(w->pcm + k * FRAME, 0, t_acq, due, 0, 0);
     }

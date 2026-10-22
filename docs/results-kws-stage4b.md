@@ -684,7 +684,7 @@ reported, not compared bit for bit.
 | Pre-registration commit | `0947587` (pushed before any registered run) |
 | edge-audio | submodule `edge-audio/` @ `23b64fff2dbfac08a77179514b8b5a5d349eb5c4`; ctest 15/15 on arm64 |
 | `ea_capture` binary / source (registered runs) | `c25a62eb…0451` / `ea_capture.c` `8cca448b…`, `CMakeLists.txt` `899714ae…` |
-| `ea_capture` after review (for the pending playback run) | `5f87b36f…c9d2` / `ea_capture.c` `1ec6defb…`: an EINTR from a requested stop (signal) during `snd_pcm_readi` was recorded as an adapter fault and exited 1. The registered runs all stopped by duration and never took that path. On the board, a SIGTERM after 2 s now exits 0 with `stop_reason` "signal" and no fault. |
+| `ea_capture` after review (for the pending playback run) | `4efda832…4670` / `ea_capture.c` `98e0b638…`. Two stop-path fixes, both on paths the registered runs (stopped by duration or end of file) never took: (1) an EINTR from a requested stop during `snd_pcm_readi` was recorded as an adapter fault and exited 1; (2) the paced-WAV adapter released the block whose sleep a stop interrupted, up to 20 ms early. On the board, a SIGTERM 2 s in now exits 0 with `stop_reason` "signal" and no fault on both sources, and the WAV run released exactly 100 blocks. |
 | Build image | `debian@sha256:854dd8ab…9f61` (linux/arm64): gcc 12.2.0, cmake 3.25.1, libasound2-dev 1.2.8-1+b1 |
 | Run path | `live_eval.py` `c0d3d1be…`; board script `6955cbe2…8a86` |
 | Evaluation stream / manifest | `ef9c37f1…7c44` / `13cb2d0d…f5cb` |
