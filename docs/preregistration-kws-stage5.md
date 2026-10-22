@@ -69,3 +69,37 @@ the board logs `CLOCK_MONOTONIC` + UTC at each mark.
   boundary). If the increment is below the error budget, Stage 5 reports
   "not resolvable with this instrument" — a valid outcome.
 - P3: rail voltage stays ≥ 4.75 V at every spot read during E2.
+
+## Addendum 1 (2026-10-22, committed before any measured window)
+
+**Instrument finding.** The meter's operator-cycled display fields are V, A,
+P (instantaneous W), and C (a cumulative capacity accumulator, displayed
+`X.XXX` Ah, last digit 1 mAh). No Wh/kWh energy field was found by the
+operator. The pre-registered "accumulated energy counter (Wh)" is therefore
+not readable on this instrument.
+
+**Register identification (timed calibration, before any window).** Over a
+marked 893.70 s interval with the board idle, the C register advanced
+9.259 → 9.411 Ah (ΔC = 152 mAh ⇒ 0.612 A), matching the concurrent spot
+current 0.61 A; all five operator reads up to that point are consistent with
+this one register at the observed idle current (~0.60 A average since boot).
+A first E1 attempt (marks `e1_start` 18:40:20.667Z / `e1_end_window`
+19:10:48.034Z) is **void**: its boundary reads were trailing digits of the
+Ah register, misidentified as a Wh counter. It is recorded, not used; no
+measured window completed before this addendum.
+
+**Amended measurand (replaces "ΔWh per run" as the direct measurement):**
+
+- **Directly measured:** ΔAh per run from the C register, labeled
+  "boundary 3, whole-device charge at board DC input"; accumulator
+  resolution 1 mAh (one unit in the last displayed digit).
+- **Derived energy:** ΔWh = ΔAh × V̄_run, where V̄_run is the mean of that
+  run's operator spot-V reads (start, mid, end as available). Voltage
+  uncertainty term: half the run's spot-V range plus one display unit
+  (0.01 V), propagated into every derived figure alongside the pre-registered
+  ±10 s/read slop and the ±1 mAh accumulator quantization.
+- Every other rule above is unchanged: window length and marks, run order
+  and conditions, read slop, the derived quantities (average power, energy
+  per hour of listening, energy per 40 ms window, increments E2−E3 and
+  E3−E1), the "not resolved" rule, the exclusion of boundaries 1–2, and
+  predictions P1–P3 (evaluated on the derived power).
