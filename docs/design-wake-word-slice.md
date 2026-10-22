@@ -195,12 +195,37 @@ refractory).
   silence or noise.
 - **Throughput:** the board kept up with real time by 11×.
 
+**Stage 4b (live microphone acquisition; digital part done, acoustic part
+pending the operator; `docs/results-kws-stage4b.md`).** The file is
+replaced by the board's ES8388 microphone.
+- **Acquisition boundary:** the
+  [edge-audio](https://github.com/jasoneplumb/edge-audio) component, a git
+  submodule pinned by SHA.
+  - This repository adds an ALSA adapter and a paced-file adapter
+    (`capture/ea_capture.c`).
+  - Both are built in an arm64 container, because the board has no CMake or
+    ALSA headers.
+- **Two declared clocks:** the capture sample clock and `CLOCK_MONOTONIC`,
+  joined once per 20 ms block.
+- **Integrity:** an hour of microphone capture lost no sample. The capture
+  clock ran 37 ppm fast.
+- **Ambient:** the frozen detector made no decision in 30 minutes. The room
+  stayed at the noise floor throughout, so the microphone's acoustic
+  response is still unestablished.
+- **Digital injection:** the evaluation stream, released in real time
+  through the same path, reproduced Stage 4's logits bit for bit.
+- **Acquisition-to-decision latency:** median 3.9 ms; 13 ms when the
+  `ondemand` governor clocks the A72 cluster down; rare stalls up to 414 ms
+  absorbed without loss.
+
 ## Out of scope for this slice (issue stubs to file later)
 
 Each item is a separate issue when its stage starts. None is started here.
 
 1. **feat(audio): live audio acquisition from a microphone on the ROCK 4D.**
    ALSA capture, device/rate/format provenance, capture timestamp domain.
+   Done in Stage 4b through edge-audio; the played-back acoustic
+   comparison is pending the operator.
 2. **feat(audio): streaming ring-buffer pipeline with sliding-window
    inference.** Window/hop configuration, detection post-processing
    (smoothing, threshold, refractory period), per-stage timestamps. Done in
@@ -236,7 +261,7 @@ No energy figure, estimate, or proxy is reported anywhere in this slice.
 | **2 (done)** | Fixed corpus: MLPerf Tiny's `kws01` test-file list (Speech Commands v2 test split), features generated once, SHA256-pinned; fp32 and i8 RKNN variants. Correctness uses Stage 1's contract L per clip; contract P gets its first independent test | Top-1 accuracy, host fp32 vs board, on the identical corpus, with a binomial confidence interval; per-class confusion. **Result:** host fp32 and board fp16 both 919/1000 (Wilson 95% [90.0, 93.4]%), identical top-1 on every clip; board int8 914/1000 [89.5, 93.0]%, 993/1000 agreement, not different from host (exact McNemar p = 0.0625). Contract L passed on all 1000 clips; contract P failed its independent test (349/1000 clips), because it omits the upstream fp16 logit error. See `docs/results-kws-stage2.md` |
 | **3 (done)** | On-board feature extraction (MFCC from pinned WAV clips) as a timed stage | Per-stage latency split (feature extraction vs inference call); features equivalent to the TensorFlow pipeline within a justified tolerance. **Result:** a NumPy-only MFCC (`scripts/mfcc.py`) met contract F (atol 0.002, from TF's own float32 error) on 100/100 held-out clips, worst 0.07 atol, on host and board; contract L passed on all 1800 board calls. MFCC pass medians were 1373–1531 µs on A72 and 2488–2550 µs on A53, against inference-call medians of 1140–1299 and 2103–2199 µs: feature extraction is the largest stage. See `docs/results-kws-stage3.md` |
 | **4 (done)** | Deterministic-playback streaming pipeline: file-fed ring buffer, sliding window, detection logic; corpus concatenated from positives, negatives, silence, and noise | Detection latency distribution (event onset → decision, one defined timestamp domain), missed detections, false activations per hour. **Result:** on a pinned 663.7 s evaluation stream (200 positives, 100 negatives, silence, noise; parameters frozen on a disjoint development stream), host fp32 and board fp16 made identical decisions: 42/200 misses (21.0%, Wilson [15.9, 27.2]%), 17 false activations (92/h, Poisson [54, 148]/h; none on silence or noise), latency median 0.769 s and p95 1.196 s on the stream's sample clock. The board ran at 274–277 windows/s against 25 required. See `docs/results-kws-stage4.md` |
-| 4b | Live microphone acquisition replacing playback (stub 1) | Acquisition-to-decision latency, and the difference from Stage 4 on a played-back reference signal |
+| **4b (digital part done; acoustic part pending operator)** | Live microphone acquisition replacing playback (stub 1), through the edge-audio ingest boundary (submodule, pinned) with an ALSA adapter | Acquisition-to-decision latency, and the difference from Stage 4 on a played-back reference signal. **Result:** 1 h of microphone capture with 0 samples lost (capture clock +37 ppm vs `CLOCK_MONOTONIC`); 0 decisions in 30 min of ambient audio, which stayed at the noise floor (acoustic response unestablished). The evaluation stream injected in real time through the same path reproduced Stage 4's logits bit for bit, so its decisions were identical. Acquisition-to-decision latency: median 3.86 ms, p95 13 ms (the `ondemand` governor's 408 MHz mode), max 414 ms from rare long inference calls, without loss. Per hit, the live path shifts detection by −16 to +11 ms against Stage 4's sample clock. The played-back comparison awaits the operator. See `docs/results-kws-stage4b.md` |
 | 5 | Energy instrumentation, boundary 3 first (stub 3) | Whole-device energy per hour of continuous listening and per inference window, labeled with its boundary; boundaries 1–2 stay NOT measured until hardware supports them |
 | 6 | Duty cycling / power states (stub 4) | Energy and detection-latency trade-off across duty-cycle settings |
 | 7 | Second low-power target (stub 5) | The same experiment specification run unchanged on both targets; accuracy, latency, and energy per boundary compared |

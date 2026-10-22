@@ -113,6 +113,39 @@ All notable changes to this project are documented here. The format follows
   - Post hoc, analysis side only: a per-miss cause breakdown, the
     aligned-window model accuracy, and an online-vs-offline breakdown
     (states, decision times and classes, float64 score differences).
+- KWS Stage 4b (#3): live microphone acquisition, pre-registered and
+  pushed before the registered board runs.
+  - **edge-audio** (C11 deterministic audio-ingest boundary) was evaluated
+    and adopted. It is a git submodule at the repository root,
+    `edge-audio/`, pinned to `23b64ff`.
+  - `capture/ea_capture.c` provides two source adapters on one edge-audio
+    stream:
+    - an ALSA adapter for the ES8388 at `hw:1,0`, 16 kHz mono S16_LE
+      native, with period 320 and buffer 3200;
+    - a paced-WAV adapter, which releases 320 samples per 20 ms on absolute
+      `CLOCK_MONOTONIC`.
+  - Records from `ea_capture`:
+    - Each frame carries an anchor joining the capture sample clock to
+      `CLOCK_MONOTONIC`.
+    - ALSA overruns are measured from the hardware pointer and announced
+      as edge-audio gaps.
+    - Frames and events go to stdout as 56-byte records.
+  - `make capture-build` (`scripts/build_capture.sh`) builds it in the
+    pinned arm64 bookworm image, because the board lacks CMake and ALSA
+    headers. The same container runs edge-audio's ctest suite (15/15). A
+    provenance JSON records the commit, sources, toolchain, and binary
+    SHA256.
+  - `scripts/live_eval.py` adds three modes:
+    - `soak`: capture only;
+    - `run`: Stage 4's frozen detector on live frames, with the window
+      grid on the capture clock, gap-aware smoothing, and per-window
+      acquisition-to-decision latency and cpufreq;
+    - `analyze`: loss accounting against events, the clock fit, latency
+      distributions, comparison with Stage 4, and alignment of the
+      operator's played-back reference.
+  - `scripts/kws_stage4b_board.sh` holds the board protocol: soak, ambient,
+    two injections, and `playback` for the operator.
+  - `make kws-stage4b-analyze` produces the analysis.
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
@@ -190,6 +223,30 @@ All notable changes to this project are documented here. The format follows
   - **Decision rule 3 failed as written on the board:** the float64 scores
     differ from the x86-64 replay by ≤ 2.2e-16. Every state, decision time,
     and class is identical.
+- KWS Stage 4b result (`docs/results-kws-stage4b.md`):
+  - **Capture integrity:** 1 h of onboard-microphone capture (a 30 min soak
+    plus a 30 min ambient run) and two real-time injections lost **0
+    samples**, with 0 events. edge-audio's queue never held a frame.
+  - **Capture clock:** +37 ppm against `CLOCK_MONOTONIC` (+37.4 and +36.7
+    ppm in independent runs).
+  - **Ambient:** **0 decisions** in 30 min (Poisson upper bound 7.4/h);
+    the highest score was 0.098. All 180,000 frames were below −60 dBFS
+    (max −63.5 dBFS), so the microphone's acoustic response is still
+    unestablished.
+  - **Injection reproduces Stage 4:** logits bit-identical on all 16,568
+    windows in both runs, so every decision and ledger quantity is
+    identical.
+  - **Acquisition-to-decision latency:**
+    - median 3.86 ms, p95 13 ms, max 414 ms;
+    - the mode follows the `ondemand` governor: 3.8 ms at 2208 MHz, 13 ms
+      at 408 MHz;
+    - rare synchronous inference calls of up to 411.7 ms, and evaluator
+      read stalls of up to 115 ms, pushed 0.02–0.04% of windows past
+      40 ms, without loss.
+  - **The registered L_ad maximum (< 80 ms) was missed.**
+  - **Difference from Stage 4 on the injected reference:** −15.9 to +11.0
+    ms per hit (median −5 ms).
+  - **The played-back acoustic comparison is pending the operator.**
 
 ## [0.5.0] - 2026-10-21
 

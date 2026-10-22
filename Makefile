@@ -25,6 +25,7 @@ KWS_STAGE3_RUNS  := $(foreach p,a72 a53 unpinned,$(KWS_STAGE3_BOARD)_$(p) $(KWS_
 KWS_STAGE3_BOARD_ARGS = $(if $(wildcard $(KWS_STAGE3_BOARD)_a72),--board $(KWS_STAGE3_RUNS) --stage2-board $(KWS_STAGE2_BOARD)_fp16)
 KWS_STAGE4_BOARD := results_board_kws_stage4
 KWS_STAGE4_HOST  := results_kws_stage4_host
+KWS_STAGE4B_BOARD := results_board_kws_stage4b
 # single-threaded NumPy front end, as Stage 3
 STREAM_RUN = docker run --rm --platform $(PLATFORM) -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 \
              -e CONTAINER_IMAGE=$(IMAGE) -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(IMAGE))" \
@@ -35,7 +36,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze rknn-benchmark clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -201,6 +202,17 @@ kws-stage4-analyze: ## Issue #3 Stage 4: ledger, misses, false activations/h, la
 		--host $(KWS_STAGE4_HOST) $(KWS_STAGE4_HOST)_repeat \
 		$(if $(wildcard $(KWS_STAGE4_BOARD)),--board $(KWS_STAGE4_BOARD) $(KWS_STAGE4_BOARD)_repeat) \
 		--out results_kws_stage4_analysis.json
+
+capture-build: ## Issue #3 Stage 4b: ea_capture (edge-audio submodule + ALSA adapter) for the board -> artifacts/
+	./scripts/build_capture.sh
+
+kws-stage4b-analyze: ## Issue #3 Stage 4b: integrity, clock mapping, latency, vs Stage 4, from pulled board runs -> results_kws_stage4b_analysis.json
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/live_eval.py --mode analyze \
+		--soak $(KWS_STAGE4B_BOARD)_soak --ambient $(KWS_STAGE4B_BOARD)_ambient \
+		--inject $(KWS_STAGE4B_BOARD)_inject $(KWS_STAGE4B_BOARD)_inject_repeat --stage4 $(KWS_STAGE4_BOARD) \
+		$(if $(wildcard $(KWS_STAGE4B_BOARD)_playback),--playback $(KWS_STAGE4B_BOARD)_playback \
+		--reference artifacts/kws_stage4/eval_stream.wav) \
+		--out results_kws_stage4b_analysis.json
 
 rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2) for the board -> artifacts/
 	./scripts/build_rknn_benchmark.sh

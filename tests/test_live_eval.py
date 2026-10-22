@@ -1,0 +1,256 @@
+"""KWS Stage 4b live acquisition (issue #3): the capture record stream and its
+C layout, the window schedule on the capture clock, the detector across gaps,
+loss accounting against announced events, the capture-to-host clock fit, the
+frame level, and the played-back reference alignment."""
+import io
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+import numpy as np
+
+from live_eval import (FLAG_CLIPPED, FLAG_DISCONTINUITY, FLAG_NO_ANCHOR, FRAME, RECORD, REC_EVENT, REC_FRAME,
+                       align_playback, by_frequency, clock_fit, detector_step, due_windows, level_dbfs, loss_accounting,
+                       map_segments, over_hop_episodes, parse_record, records, replay, xcorr_lag)
+from stream_eval import HOP, WINDOW, Detector
+
+PARAMS = {'smoothing_windows': 2, 'threshold': 0.8, 'refractory_samples': 32000}
+
+
+def frame_bytes(index, flags=0, t_acq=1000, samples=None):
+    s = np.zeros(FRAME, '<i2') if samples is None else np.asarray(samples, '<i2')
+    return RECORD.pack(REC_FRAME, flags, index, index + FRAME, t_acq, t_acq - 50, t_acq + 70, 0, 2) + s.tobytes()
+
+
+def event_bytes(kind, at, value, dropped=0):
+    return RECORD.pack(REC_EVENT, kind, at, value, 0, 0, 0, 0, dropped)
+
+
+def frames(*indices, disc=()):
+    return [{'index': i, 'discontinuity': i in disc, 'anchored': True} for i in indices]
+
+
+def probs(k, p):
+    v = np.full(12, (1 - p) / 11)
+    v[k] = p
+    return v
+
+
+class RecordLayout(unittest.TestCase):
+    def test_python_layout_matches_the_c_struct(self):
+        src = (ROOT / 'capture/ea_capture.c').read_text()
+        body = re.search(r'typedef struct \{(.*?)\} rec;', src, re.S).group(1)
+        types = re.findall(r'^\s*(uint32_t|uint64_t|int64_t)\s', body, re.M)
+        code = ''.join({'uint32_t': 'I', 'uint64_t': 'Q', 'int64_t': 'q'}[t] for t in types)
+        self.assertEqual('<' + code, RECORD.format)
+        self.assertEqual(RECORD.size, 56)
+        self.assertIn('sizeof(rec) == 56', src)
+        for name, value in (('REC_FRAME', REC_FRAME), ('REC_EVENT', REC_EVENT),
+                            ('FLAG_DISCONTINUITY', FLAG_DISCONTINUITY), ('FLAG_CLIPPED', FLAG_CLIPPED),
+                            ('FLAG_NO_ANCHOR', FLAG_NO_ANCHOR), ('FRAME', FRAME)):
+            self.assertRegex(src, rf'#define {name} {value}u\b')
+
+    def test_frame_and_event_records(self):
+        stream = io.BytesIO(frame_bytes(640, FLAG_DISCONTINUITY | FLAG_CLIPPED, samples=np.arange(FRAME))
+                            + event_bytes(1, 320, 1, dropped=4) + event_bytes(2, 0, 77))
+        out = list(records(stream))
+        f, s = out[0]
+        self.assertEqual((f['type'], f['index'], f['hw_pos'], f['t_acquire_ns'], f['t_hw_ns'], f['t_pop_ns']),
+                         ('frame', 640, 960, 1000, 950, 1070))
+        self.assertTrue(f['discontinuity'] and f['clipped'] and f['anchored'] and not f['silent'])
+        np.testing.assert_array_equal(s, np.arange(FRAME))
+        self.assertEqual(out[1][0], {'type': 'event', 'kind': 'QUEUE_OVERFLOW', 'at_sample': 320,
+                                     'frames_dropped': 1, 'events_dropped': 4})
+        self.assertIsNone(out[1][1])
+        self.assertEqual(out[2][0]['gap_samples'], 77)
+        self.assertFalse(parse_record(frame_bytes(0, FLAG_NO_ANCHOR)[:56])['anchored'])
+
+    def test_torn_records_raise(self):
+        with self.assertRaises(EOFError):
+            list(records(io.BytesIO(frame_bytes(0)[:30])))
+        with self.assertRaises(EOFError):
+            list(records(io.BytesIO(frame_bytes(0)[:56])))
+        with self.assertRaises(ValueError):
+            parse_record(RECORD.pack(9, 0, 0, 0, 0, 0, 0, 0, 0))
+
+
+class Schedule(unittest.TestCase):
+    def test_contiguous_capture_reproduces_stage4_schedule(self):
+        ends, prev = [], 0
+        for end in range(FRAME, 40 * WINDOW + 1, FRAME):
+            ends += due_windows(0, prev, end)
+            prev = end
+        self.assertEqual(ends, list(range(WINDOW, 40 * WINDOW + 1, HOP)))   # Stage 4's window_ends
+
+    def test_one_window_per_hop_at_the_frame_that_completes_it(self):
+        self.assertEqual(due_windows(0, WINDOW - FRAME, WINDOW), [WINDOW])
+        self.assertEqual(due_windows(0, WINDOW, WINDOW + FRAME), [])
+        self.assertEqual(due_windows(0, WINDOW + FRAME, WINDOW + HOP), [WINDOW + HOP])
+
+    def test_no_window_straddles_a_gap(self):
+        rng = np.random.RandomState(0)
+        for _ in range(200):
+            seg = int(rng.randint(0, 50 * HOP))
+            before = seg + int(rng.randint(0, 3 * WINDOW))
+            after = before + int(rng.randint(0, 3 * HOP))
+            for e in due_windows(seg, before, after):
+                self.assertEqual(e % HOP, 0)
+                self.assertGreaterEqual(e - WINDOW, seg)
+                self.assertTrue(before < e <= after)
+        # a 320-sample gap at 100000: the next window ends on the grid, one full window later
+        self.assertEqual(due_windows(100320, 100320, 120000)[0], 116480)
+
+    def test_window_must_be_whole_hops(self):
+        with self.assertRaises(ValueError):
+            due_windows(0, 0, 10, window=1000, hop=640)
+
+
+class DetectorAcrossGaps(unittest.TestCase):
+    def test_history_is_cleared_after_a_gap(self):
+        d = Detector(2, 0.8, 32000)
+        detector_step(d, None, WINDOW, probs(3, 0.9))
+        # consecutive window: the 2-window mean is complete and fires
+        self.assertEqual(detector_step(d, WINDOW, WINDOW + HOP, probs(3, 0.9))[2], 'decision')
+        d = Detector(2, 0.8, 32000)
+        detector_step(d, None, WINDOW, probs(3, 0.9))
+        # a window that does not follow directly starts a new history: still filling
+        self.assertEqual(detector_step(d, WINDOW, WINDOW + 3 * HOP, probs(3, 0.9))[2], 'filling')
+
+    def test_refractory_runs_on_the_capture_clock_across_gaps(self):
+        d = Detector(1, 0.8, 32000)
+        self.assertTrue(detector_step(d, None, WINDOW, probs(3, 0.9))[3])
+        self.assertEqual(detector_step(d, WINDOW, WINDOW + 10 * HOP, probs(3, 0.9))[2], 'refractory')
+        self.assertTrue(detector_step(d, WINDOW + 10 * HOP, WINDOW + 50 * HOP, probs(3, 0.9))[3])
+
+    def test_replay_equals_the_online_steps(self):
+        rng = np.random.RandomState(1)
+        ends = [WINDOW + HOP * k for k in list(range(30)) + list(range(60, 90))]
+        ps = [probs(int(rng.randint(10)), float(rng.uniform(0.3, 1.0))) for _ in ends]
+        d, prev, online = Detector(2, 0.8, 32000), None, []
+        for e, p in zip(ends, ps):
+            online.append(detector_step(d, prev, e, p))
+            prev = e
+        self.assertEqual(replay(ends, ps, PARAMS), online)
+
+
+class LossAccounting(unittest.TestCase):
+    def test_clean_capture(self):
+        r = loss_accounting(frames(0, 320, 640), [])
+        self.assertTrue(r['clean'])
+        self.assertEqual((r['lost_samples'], r['capture_clock_end'], r['samples_delivered']), (0, 960, 960))
+
+    def test_queue_overflow_announced_after_the_flagged_frame(self):
+        # frames 320..959 dropped (2 frames); the episode's event arrives later in the pipe
+        ev = [{'kind': 'QUEUE_OVERFLOW', 'at_sample': 320, 'frames_dropped': 2}]
+        r = loss_accounting(frames(0, 960, 1280, disc={960}), ev)
+        self.assertEqual(r['gaps'], [{'at_sample': 320, 'samples': 640, 'announced': 640, 'flagged': True}])
+        self.assertEqual((r['unexplained_loss_samples'], r['gaps_without_discontinuity_flag']), (0, 0))
+        self.assertFalse(r['clean'])           # loss happened, even though every sample is accounted for
+
+    def test_adapter_gap_of_any_size(self):
+        ev = [{'kind': 'DISCONTINUITY', 'at_sample': 640, 'gap_samples': 1000}]
+        r = loss_accounting(frames(0, 320, 1640, disc={1640}), ev)
+        self.assertEqual((r['lost_samples'], r['unexplained_loss_samples']), (1000, 0))
+
+    def test_unannounced_and_unflagged_loss(self):
+        r = loss_accounting(frames(0, 960), [])
+        self.assertEqual((r['unexplained_loss_samples'], r['gaps_without_discontinuity_flag']), (640, 1))
+        r = loss_accounting(frames(0, 320, disc={320}), [])
+        self.assertEqual(r['discontinuity_flag_without_gap'], 1)
+        r = loss_accounting(frames(0, 320, 320), [])
+        self.assertEqual(r['non_monotonic_frames'], 1)
+        r = loss_accounting(frames(0, 320), [{'kind': 'QUEUE_OVERFLOW', 'at_sample': 640, 'frames_dropped': 1}])
+        self.assertEqual(r['announced_after_last_frame_samples'], 320)
+        self.assertFalse(r['clean'])
+
+    def test_missing_anchor_or_fault_is_not_clean(self):
+        f = frames(0, 320)
+        f[1]['anchored'] = False
+        self.assertEqual(loss_accounting(f, [])['unanchored_frames'], 1)
+        self.assertFalse(loss_accounting(f, [])['clean'])
+        self.assertFalse(loss_accounting(frames(0), [{'kind': 'ADAPTER_FAULT', 'at_sample': 320, 'code': 5}])['clean'])
+
+
+class ClockFit(unittest.TestCase):
+    def test_rate_and_ppm(self):
+        idx = np.arange(1, 1001) * FRAME
+        period = 1e9 / 16000 * (1 + 20e-6)                 # capture clock 20 ppm slow vs monotonic
+        t = 5e12 + idx * period
+        r = clock_fit(idx, t)
+        self.assertAlmostEqual(r['ppm_vs_nominal'], -20.0, places=2)
+        self.assertLess(r['residual_us']['max_abs'], 1e-3)
+        jitter = np.random.RandomState(2).uniform(-100e3, 100e3, len(idx))
+        self.assertLess(clock_fit(idx, t + jitter)['residual_us']['max_abs'], 120.0)
+        self.assertIsNone(clock_fit([1], [1]))
+
+
+class Level(unittest.TestCase):
+    def test_dbfs(self):
+        self.assertAlmostEqual(level_dbfs(np.full(FRAME, -32768)), 0.0, places=6)
+        self.assertEqual(level_dbfs(np.zeros(FRAME)), -np.inf)
+        self.assertAlmostEqual(level_dbfs(np.full(FRAME, round(32768 * 10 ** (-40 / 20)))), -40, delta=0.05)
+
+
+class Frequency(unittest.TestCase):
+    def test_grouping(self):
+        w = [{'acq_to_decision_us': v, 'cpufreq_khz': {'policy4': k}}
+             for v, k in ((4000, 2208000), (4100, 2208000), (14000, 408000))] + [{'acq_to_decision_us': 1}]
+        g = by_frequency(w)
+        self.assertEqual(list(g), ['408000', '2208000', 'None'])
+        self.assertEqual((g['2208000']['n'], g['408000']['median_us']), (2, 14000))
+
+
+class OverHopEpisodes(unittest.TestCase):
+    def test_causes_and_catch_up(self):
+        def w(i, lat_ms, inf_ms=1.3, total_ms=3.5):
+            return {'window': i, 'end_sample': WINDOW + i * HOP, 't_acquire_ns': 0, 'acq_to_decision_us': lat_ms * 1e3,
+                    'inference_us': inf_ms * 1e3, 'total_us': total_ms * 1e3}
+        windows = [w(0, 4), w(1, 414, 411, 414), w(2, 379), w(3, 4), w(4, 45, total_ms=44), w(5, 4), w(6, 119),
+                   w(7, 84), w(8, 4)]
+        t_read = {x['end_sample']: 0 for x in windows}
+        t_read[windows[6]['end_sample']] = 115_000_000
+        e = over_hop_episodes(windows, t_read)
+        self.assertEqual([(x['first_window'], x['cause'], x['windows']) for x in e],
+                         [(1, 'inference_call', 2), (4, 'window_compute', 1), (6, 'evaluator_read', 2)])
+        self.assertEqual(e[0]['max_acq_to_decision_us'], 414e3)
+
+
+class PlaybackAlignment(unittest.TestCase):
+    def test_integer_offset(self):
+        rng = np.random.RandomState(3)
+        ref = rng.randn(16000 * 8)
+        cap = np.concatenate([0.01 * rng.randn(12345), 0.3 * ref, 0.01 * rng.randn(5000)])
+        lag, score = xcorr_lag(ref[:16000], cap, 20000)
+        self.assertEqual(lag, 12345)
+        self.assertGreater(score, 0.99)
+        a = align_playback(ref, cap, probe=16000, search=20000, tail_search=2000)
+        self.assertEqual((a['offset_samples'], a['end_lag_samples']), (12345, 12345 + len(ref) - 16000))
+        self.assertEqual(a['drift_ppm'], 0.0)
+
+    def test_clock_ratio(self):
+        rng = np.random.RandomState(4)
+        ref = rng.randn(16000 * 30)
+        ratio = 1 + 500e-6                                   # the player runs 500 ppm slow vs capture
+        n = int(len(ref) * ratio)
+        played = np.interp(np.arange(n) / ratio, np.arange(len(ref)), ref)
+        cap = np.concatenate([np.zeros(4000), played, np.zeros(4000)]) + 0.01 * rng.randn(n + 8000)
+        a = align_playback(ref, cap, probe=32000, search=8000, tail_search=1000)
+        self.assertAlmostEqual(a['offset_samples'], 4000, delta=4)    # 500 ppm over the 2 s probe: 16 samples
+        self.assertAlmostEqual(a['drift_ppm'], 500, delta=1e6 / (len(ref) - 32000) + 1)
+
+    def test_map_segments(self):
+        segs = [{'segment': 0, 'kind': 'silence', 'label': 10, 'label_name': 'silence', 'source': 'a',
+                 'samples': 16000, 'stream_start': 0, 'stream_end': 16000},
+                {'segment': 1, 'kind': 'positive', 'label': 3, 'label_name': 'no', 'source': 'b',
+                 'samples': 16000, 'stream_start': 16000, 'stream_end': 32000}]
+        out = map_segments(segs, 1000, 1.0, 40000)
+        self.assertEqual([(s['kind'], s['stream_start'], s['stream_end']) for s in out],
+                         [('room', 0, 1000), ('silence', 1000, 17000), ('positive', 17000, 33000),
+                          ('room', 33000, 40000)])
+
+
+if __name__ == '__main__':
+    unittest.main()

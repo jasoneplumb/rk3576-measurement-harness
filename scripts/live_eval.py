@@ -1,0 +1,798 @@
+#!/usr/bin/env python3
+"""KWS Stage 4b (issue #3): live microphone acquisition through the edge-audio
+ingest boundary, replacing Stage 4's file playback (docs/results-kws-stage4b.md).
+
+The capture process is artifacts/ea_capture (capture/ea_capture.c, built by
+scripts/build_capture.sh against the edge-audio submodule). It runs one
+edge-audio stream fed either by the ES8388 microphone (ALSA hw:1,0, 16 kHz
+mono S16_LE) or by a WAV released in real time (digital injection: the same
+core, queue, consumer, and pipe, minus the microphone). Its stdout carries one
+56-byte record per frame (320 samples follow) or event; this module reads them.
+
+Two clocks, declared and never mixed:
+  capture sample clock  edge-audio's first_sample_index: samples since the
+                        stream started, advanced across announced loss so it
+                        stays aligned to capture time (edge-audio D-09).
+                        Window ends, decisions, and gaps live here.
+  host monotonic clock  CLOCK_MONOTONIC in ns (C clock_gettime and Python
+                        time.monotonic_ns(), one clock in one boot of one
+                        machine). Acquisition and decision instants live here.
+Each frame record joins them once: t_acquire is the monotonic instant at which
+the capture process held the block ending at first_sample_index + 320.
+
+Acquisition-to-decision latency, per evaluated window ending at capture sample
+e: t_decision - t_acquire(block ending at e), both CLOCK_MONOTONIC, where
+t_decision is taken right after the detector has emitted its state for that
+window (fire or not). It spans the consumer wake, the pipe, the ring buffer,
+x / max(x), MFCC, the synchronous inference call, the softmax, and the
+detector, plus any queueing when the pipeline is behind. It does not include
+the codec's own conversion delay or the DMA period before the driver
+publishes the block (see t_hw, reported separately).
+
+  --mode soak     microphone through edge-audio only: per-frame records,
+                  events, and the capture run record; no model.
+  --mode run      the frozen Stage 4 detector fed by live capture (--source
+                  alsa) or by digital injection (--source wav).
+  --mode analyze  integrity, clock mapping, latency, and the comparisons with
+                  Stage 4, from the raw records only.
+"""
+import argparse
+import json
+import os
+import struct
+import subprocess
+import time
+import wave
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from benchmark import (OrtBackend, RknnBackend, git_provenance, host_provenance, loadavg, percentiles,
+                       resolved_packages, sha)
+from fp16_output_stage import softmax
+from mfcc import SAMPLE_RATE, MfccFrontEnd, waveform
+from pipeline_eval import MFCC_SOURCE, STAGE2, cpufreq_snapshot, cpus_allowed, parse_cpu_list
+from stream_eval import (HOP, PARAMS, RING_CAPACITY, STREAMS_JSON, TIMED, WARMUP, WINDOW, RingBuffer,
+                         detector_from, latency_summary, ledger, rate_per_hour, read_segments, score_ledger,
+                         segments_csv, window_ends)
+
+FRAME = 320                                        # edge-audio K-06: 20 ms at 16 kHz
+RECORD = struct.Struct('<IIQQqqqII')               # capture/ea_capture.c struct rec
+REC_FRAME, REC_EVENT = 1, 2
+FLAG_DISCONTINUITY, FLAG_CLIPPED, FLAG_SILENT, FLAG_NO_ANCHOR = 1, 2, 4, 256
+EVENT_KINDS = {1: 'QUEUE_OVERFLOW', 2: 'DISCONTINUITY', 3: 'ADAPTER_FAULT'}
+CAPTURE_BIN = Path('artifacts/ea_capture')
+CAPTURE_PROVENANCE = Path('artifacts/ea_capture.provenance.json')
+STAGE4_PARAMS_SHA256 = '2c277491d61bd37a505134418e6ff939eb250f87e3c4d7d3af001db6f6deedac'   # frozen in Stage 4
+WARMUP_SEED = 7
+FRAMES, WINDOWS, EVENTS, RUN, PCM = 'frames.jsonl', 'windows.jsonl', 'events.jsonl', 'live_run.json', 'capture.wav'
+CAPTURE_META = 'capture_meta.json'
+
+assert RECORD.size == 56
+
+
+# --- the record stream (pure) -------------------------------------------------
+
+def parse_record(buf):
+    """One 56-byte record -> dict. Frame and event fields share the layout of
+    capture/ea_capture.c's struct rec."""
+    typ, flags, index, value, t_acq, t_hw, t_pop, backlog, depth = RECORD.unpack(buf)
+    if typ == REC_FRAME:
+        return {'type': 'frame', 'index': index, 'hw_pos': value, 't_acquire_ns': t_acq, 't_hw_ns': t_hw,
+                't_pop_ns': t_pop, 'backlog': backlog, 'depth': depth,
+                'discontinuity': bool(flags & FLAG_DISCONTINUITY), 'clipped': bool(flags & FLAG_CLIPPED),
+                'silent': bool(flags & FLAG_SILENT), 'anchored': not flags & FLAG_NO_ANCHOR}
+    if typ == REC_EVENT:
+        kind = EVENT_KINDS.get(flags, f'UNKNOWN_{flags}')
+        detail = {'QUEUE_OVERFLOW': 'frames_dropped', 'DISCONTINUITY': 'gap_samples'}.get(kind, 'code')
+        return {'type': 'event', 'kind': kind, 'at_sample': index, detail: value, 'events_dropped': depth}
+    raise ValueError(f'unknown record type {typ}')
+
+
+def read_exact(f, n):
+    """n bytes from a pipe, or b'' at a clean end of stream; a torn record raises."""
+    chunks, got = [], 0
+    while got < n:
+        b = f.read(n - got)
+        if not b:
+            if got:
+                raise EOFError(f'record torn after {got} of {n} bytes')
+            return b''
+        chunks.append(b)
+        got += len(b)
+    return b''.join(chunks)
+
+
+def records(f):
+    """Yields (record, samples) from a capture stream; samples is None for events."""
+    while True:
+        head = read_exact(f, RECORD.size)
+        if not head:
+            return
+        r = parse_record(head)
+        samples = None
+        if r['type'] == 'frame':
+            body = read_exact(f, FRAME * 2)
+            if not body:
+                raise EOFError('frame record without samples')
+            samples = np.frombuffer(body, '<i2')
+        yield r, samples
+
+
+def due_windows(segment_start, before, after, window=WINDOW, hop=HOP):
+    """Window ends e in (before, after] on the capture clock's hop grid (e a
+    multiple of hop, as Stage 4's 16000, 16640, ...) whose whole window
+    [e - window, e) lies at or after segment_start, the first sample after the
+    last announced loss. Windows that would straddle lost samples are never
+    evaluated."""
+    if window % hop:
+        raise ValueError('window must be a whole number of hops')
+    first = max(before + 1, segment_start + window)
+    first = -(-first // hop) * hop
+    return list(range(first, after + 1, hop))
+
+
+def detector_step(detector, prev_end, end, probs):
+    """The frozen Stage 4 detector, one window. Its N-window mean assumes
+    consecutive windows, so the history is cleared whenever this window does
+    not directly follow the previous evaluated one (a gap); the refractory
+    period stays on the capture clock, which advances across gaps."""
+    if prev_end is not None and end - prev_end != HOP:
+        detector.history.clear()
+    return detector.update(end, probs)
+
+
+def replay(ends, probs, params):
+    """Offline replay of the online detector over recorded windows."""
+    d, prev, out = detector_from(params), None, []
+    for end, p in zip(ends, probs):
+        out.append(detector_step(d, prev, end, p))
+        prev = end
+    return out
+
+
+def loss_accounting(frames, events, frame=FRAME):
+    """Checks the delivered frames against the announced loss. The capture
+    clock must start at 0 and strictly increase; every jump between
+    consecutive frames (and before the first) must carry discontinuity=true
+    and equal the loss the events announce for that interval: DISCONTINUITY
+    gap_samples plus QUEUE_OVERFLOW frames_dropped x frame, keyed by
+    at_sample. Events may arrive after the frame they explain (an overflow
+    episode is announced when it ends), so matching is by index, not order."""
+    announced = sorted((e['at_sample'], e.get('gap_samples', 0) + e.get('frames_dropped', 0) * frame)
+                       for e in events if e['kind'] in ('DISCONTINUITY', 'QUEUE_OVERFLOW'))
+    gaps, unexplained, unflagged, flag_without_gap, non_monotonic, j = [], 0, 0, 0, 0, 0
+    expect = 0
+    for f in frames:
+        idx = f['index']
+        if idx < expect:
+            non_monotonic += 1
+            continue
+        gap = idx - expect
+        claimed = 0
+        while j < len(announced) and announced[j][0] < idx:
+            if announced[j][0] >= expect:
+                claimed += announced[j][1]
+            j += 1
+        if gap:
+            gaps.append({'at_sample': expect, 'samples': gap, 'announced': claimed,
+                         'flagged': f['discontinuity']})
+            unexplained += abs(gap - claimed)
+            unflagged += not f['discontinuity']
+        elif f['discontinuity']:
+            flag_without_gap += 1
+        expect = idx + frame
+    announced_total = sum(v for _, v in announced)
+    after_last = sum(v for at, v in announced if at >= expect)    # loss announced with no later frame
+    return {'frames': len(frames), 'samples_delivered': len(frames) * frame, 'capture_clock_end': expect,
+            'gaps': gaps, 'lost_samples': sum(g['samples'] for g in gaps), 'announced_loss_samples': announced_total,
+            'unexplained_loss_samples': unexplained, 'announced_after_last_frame_samples': after_last,
+            'gaps_without_discontinuity_flag': unflagged, 'discontinuity_flag_without_gap': flag_without_gap,
+            'non_monotonic_frames': non_monotonic, 'unanchored_frames': sum(not f['anchored'] for f in frames),
+            'adapter_faults': sum(e['kind'] == 'ADAPTER_FAULT' for e in events),
+            'clean': not gaps and not announced and not flag_without_gap and not non_monotonic
+            and all(f['anchored'] for f in frames)
+            and not any(e['kind'] == 'ADAPTER_FAULT' for e in events)}
+
+
+def clock_fit(index, t_ns, nominal=SAMPLE_RATE):
+    """Least-squares t = a + b * index over (capture-clock index, CLOCK_MONOTONIC
+    ns) pairs: the capture clock's rate measured against the host monotonic
+    clock, its offset from nominal in ppm, and the residuals (jitter of the
+    pairing, not of the samples)."""
+    x = np.asarray(index, np.float64)
+    y = np.asarray(t_ns, np.float64)
+    if len(x) < 2:
+        return None
+    xm, ym = x.mean(), y.mean()
+    b = float(np.dot(x - xm, y - ym) / np.dot(x - xm, x - xm))
+    resid = (y - ym) - b * (x - xm)
+    rate = 1e9 / b
+    return {'pairs': len(x), 'rate_hz': rate, 'ppm_vs_nominal': (rate / nominal - 1) * 1e6,
+            'span_s': float((y[-1] - y[0]) / 1e9), 'residual_us': {
+                'std': float(resid.std() / 1e3), 'max_abs': float(np.abs(resid).max() / 1e3)}}
+
+
+def distribution_us(values):
+    if not len(values):
+        return None
+    a = np.asarray(values, np.float64)
+    return {'n': len(a), 'median_us': float(np.median(a)), 'p95_us': float(np.percentile(a, 95)),
+            'p99_us': float(np.percentile(a, 99)), 'min_us': float(a.min()), 'max_us': float(a.max()),
+            'mean_us': float(a.mean())}
+
+
+def cpufreq_khz():
+    """Current frequency of every cpufreq policy, {policy: kHz}; read after a
+    window's decision instant, so it never enters the latency."""
+    out = {}
+    for p in sorted(Path('/sys/devices/system/cpu/cpufreq').glob('policy*')):
+        try:
+            out[p.name] = int((p / 'scaling_cur_freq').read_text())
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def by_frequency(windows, policy='policy4', key='acq_to_decision_us'):
+    """Descriptive: a latency distribution per observed frequency of one
+    cpufreq policy (the governor is not controlled; ondemand needs no root)."""
+    groups = {}
+    for w in windows:
+        khz = (w.get('cpufreq_khz') or {}).get(policy)
+        groups.setdefault(khz, []).append(w[key])
+    return {str(k): distribution_us(v) for k, v in sorted(groups.items(), key=lambda kv: (kv[0] is None, kv[0]))}
+
+
+def over_hop_episodes(windows, t_read, hop_us=HOP / SAMPLE_RATE * 1e6):
+    """Post hoc, descriptive. Consecutive windows whose L_ad exceeds one hop
+    form an episode; the later ones are catch-up behind the first. The
+    first window's cause: 'inference_call' (its synchronous call alone
+    exceeded a hop), 'evaluator_read' (its frame waited before the
+    evaluator read it: t_read - t_acquire over half a hop), or else
+    'window_compute' (the window's own stages, e.g. at a low CPU frequency).
+    t_read maps a window's end sample to its frame's t_read_ns."""
+    episodes, current = [], None
+    for w in windows:
+        if w['acq_to_decision_us'] <= hop_us:
+            current = None
+            continue
+        if current is None:
+            wait_us = (t_read[w['end_sample']] - w['t_acquire_ns']) / 1e3
+            cause = ('inference_call' if w['inference_us'] > hop_us else
+                     'evaluator_read' if wait_us > hop_us / 2 else 'window_compute')
+            current = {'first_window': w['window'], 'end_sample': w['end_sample'], 'cause': cause,
+                       'windows': 0, 'max_acq_to_decision_us': 0.0, 'first_inference_us': w['inference_us'],
+                       'first_read_wait_us': wait_us}
+            episodes.append(current)
+        current['windows'] += 1
+        current['max_acq_to_decision_us'] = max(current['max_acq_to_decision_us'], w['acq_to_decision_us'])
+    return episodes
+
+
+def level_dbfs(samples):
+    """Frame RMS in dBFS, edge-audio's section 7.1 formula (x / 32768)."""
+    x = np.asarray(samples, np.float64) / 32768.0
+    rms = float(np.sqrt(np.mean(x * x)))
+    return -np.inf if rms == 0 else 20 * np.log10(rms)
+
+
+# --- played-back reference: alignment (pure) ---------------------------------
+
+def xcorr_lag(reference, captured, max_lag):
+    """Lag L in [0, max_lag] maximizing the normalized correlation of
+    captured[L:L + len(reference)] with reference (FFT, float64)."""
+    r = np.asarray(reference, np.float64)
+    c = np.asarray(captured[:len(r) + max_lag], np.float64)
+    r = r - r.mean()
+    n = 1 << int(np.ceil(np.log2(len(c) + len(r))))
+    corr = np.fft.irfft(np.fft.rfft(c, n) * np.conj(np.fft.rfft(r, n)), n)[:max_lag + 1]
+    energy = np.convolve(c * c, np.ones(len(r)), 'valid')[:max_lag + 1]
+    score = corr / np.sqrt(np.maximum(energy, 1e-12) * np.dot(r, r))
+    lag = int(np.argmax(score))
+    return lag, float(score[lag])
+
+
+def align_playback(reference, captured, probe=2 * SAMPLE_RATE, search=60 * SAMPLE_RATE, tail_search=SAMPLE_RATE):
+    """Where the reference stream sits in a capture of its acoustic playback:
+    the capture-clock index of reference sample 0 (from its first `probe`
+    samples, searched over the first `search` capture samples), and the
+    playback-vs-capture clock ratio from a second probe at the reference's
+    end. Capture index of reference sample i = offset + i * ratio, to within
+    a few samples: a probe is matched by one integer lag, and the clocks
+    drift inside it (100 ppm over 2 s is 3 samples), far below the 40 ms hop
+    that decisions fall on."""
+    ref, cap = np.asarray(reference), np.asarray(captured)
+    start, s0 = xcorr_lag(ref[:probe], cap, min(search, len(cap) - probe))
+    tail = len(ref) - probe
+    expect = start + tail
+    lo = max(0, expect - tail_search)
+    end, s1 = xcorr_lag(ref[tail:], cap[lo:], min(2 * tail_search, len(cap) - lo - probe))
+    end += lo
+    ratio = (end - start) / tail
+    return {'offset_samples': start, 'ratio': ratio, 'drift_ppm': (ratio - 1) * 1e6,
+            'start_score': s0, 'end_lag_samples': end, 'end_score': s1}
+
+
+def map_segments(segments, offset, ratio, capture_end):
+    """The Stage 4 manifest moved onto the capture clock, with 'room'
+    segments for the capture before and after the played stream so every
+    window has a majority segment."""
+    def at(i):
+        return int(round(offset + i * ratio))
+    out = [{**s, 'stream_start': at(s['stream_start']), 'stream_end': at(s['stream_end'])} for s in segments]
+    lead = [{'segment': -1, 'kind': 'room', 'label': segments[0]['label'], 'label_name': 'room', 'source': 'room',
+             'samples': out[0]['stream_start'], 'stream_start': 0, 'stream_end': out[0]['stream_start']}]
+    tail = [{'segment': len(segments), 'kind': 'room', 'label': segments[0]['label'], 'label_name': 'room',
+             'source': 'room', 'samples': capture_end - out[-1]['stream_end'], 'stream_start': out[-1]['stream_end'],
+             'stream_end': capture_end}]
+    return lead + out + tail
+
+
+# --- the capture process -------------------------------------------------------
+
+def capture_command(a, meta_path):
+    cmd = [str(a.capture_bin), '--source', a.source, '--meta', str(meta_path), '--queue', str(a.queue),
+           '--period', str(a.period), '--buffer', str(a.buffer)]
+    if a.source == 'alsa':
+        cmd += ['--device', a.device]
+    else:
+        cmd += ['--wav', a.wav]
+    if a.seconds:
+        cmd += ['--seconds', str(a.seconds)]
+    return cmd
+
+
+def proc_cpus(pid):
+    with open(f'/proc/{pid}/status') as f:
+        for line in f:
+            if line.startswith('Cpus_allowed_list:'):
+                return parse_cpu_list(line.split(':', 1)[1].strip())
+    return None
+
+
+def mixer_state(card):
+    try:
+        return subprocess.run(['amixer', '-c', str(card), 'scontents'], capture_output=True, text=True,
+                              timeout=10).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        return f'unavailable: {e}'
+
+
+def pin(a):
+    requested = None
+    if a.cpus:
+        requested = parse_cpu_list(a.cpus)
+        os.sched_setaffinity(0, requested)        # before any runtime or child starts
+    allowed = cpus_allowed()
+    if requested is not None and allowed != requested:
+        raise SystemExit(f'FAIL: process may run on cpus {allowed}, requested {requested}')
+    return requested, allowed
+
+
+class Pipeline:
+    """Stage 4's per-window work on live frames: ring buffer, x / max(x),
+    MFCC, synchronous inference, float64 softmax, the frozen detector."""
+
+    def __init__(self, front, backend, params):
+        self.front, self.backend = front, backend
+        self.detector = detector_from(params)
+        self.ring = RingBuffer(RING_CAPACITY)
+        self.prev_end = None
+
+    def window(self, end):
+        t0 = time.perf_counter_ns()
+        x = self.ring.latest(WINDOW)
+        t1 = time.perf_counter_ns()
+        peak = int(x.max())
+        logits, probs = None, None
+        if peak > 0:
+            wav = waveform(x)
+            t2 = time.perf_counter_ns()
+            feats = self.front.features(wav)
+            t3 = time.perf_counter_ns()
+            logits = np.asarray(self.backend.infer(feats), np.float32).reshape(-1)
+            t4 = time.perf_counter_ns()
+            probs = softmax(logits)
+        else:
+            t2 = t3 = t4 = time.perf_counter_ns()
+        score, cls, state, fire = detector_step(self.detector, self.prev_end, end, probs)
+        t5 = time.perf_counter_ns()
+        t_decision = time.monotonic_ns()
+        self.prev_end = end
+        return {'end_sample': end, 'peak': peak, 'logits': None if logits is None else logits.tolist(),
+                'score': score, 'class': cls, 'state': state, 'decision': fire,
+                'ring_us': (t1 - t0) / 1000, 'preprocess_us': (t2 - t1) / 1000, 'mfcc_us': (t3 - t2) / 1000,
+                'inference_us': (t4 - t3) / 1000, 'postprocess_us': (t5 - t4) / 1000,
+                'total_us': (t5 - t0) / 1000, 't_decision_ns': t_decision}
+
+
+def capture_loop(proc, out, pipeline=None, save_pcm=None):
+    """Reads the capture stream to its end. Per frame: one row (no audio);
+    with a pipeline, every window that becomes due on the capture clock is
+    evaluated as soon as its last frame arrives."""
+    frames_f = open(out / FRAMES, 'w')
+    windows_f = open(out / WINDOWS, 'w') if pipeline else None
+    pcm = None
+    if save_pcm:
+        pcm = wave.open(str(save_pcm), 'wb')
+        pcm.setnchannels(1)
+        pcm.setsampwidth(2)
+        pcm.setframerate(SAMPLE_RATE)
+    events, expect, segment_start, n_windows, n_frames = [], 0, 0, 0, 0
+    try:
+        for r, samples in records(proc.stdout):
+            r['t_read_ns'] = time.monotonic_ns()
+            if r['type'] == 'event':
+                events.append(r)
+                continue
+            end = r['index'] + FRAME
+            if r['index'] != expect:
+                segment_start = r['index']          # announced loss: windows restart after it
+            if pipeline:                            # the window first; bookkeeping after its decision
+                pipeline.ring.push(samples)
+                for e in due_windows(segment_start, expect, end):
+                    if e != end:
+                        raise SystemExit(f'FAIL: window {e} due at frame end {end}')
+                    w = pipeline.window(e)
+                    w.update({'window': n_windows, 't_acquire_ns': r['t_acquire_ns'],
+                              'acq_to_decision_us': (w['t_decision_ns'] - r['t_acquire_ns']) / 1000,
+                              'queue_depth': r['depth'], 'backlog': r['backlog'], 'cpufreq_khz': cpufreq_khz()})
+                    windows_f.write(json.dumps(w) + '\n')
+                    n_windows += 1
+            r['level_dbfs'] = level_dbfs(samples)
+            r['peak_abs'] = int(np.abs(samples.astype(np.int32)).max())
+            frames_f.write(json.dumps(r) + '\n')
+            n_frames += 1
+            if pcm:
+                pcm.writeframes(samples.tobytes())
+            expect = end
+    finally:
+        frames_f.close()
+        if windows_f:
+            windows_f.close()
+        if pcm:
+            pcm.close()
+    (out / EVENTS).write_text(''.join(json.dumps(e) + '\n' for e in events))
+    return n_frames, n_windows, events
+
+
+def run(a):
+    requested, allowed = pin(a)
+    clock = time.get_clock_info('monotonic')
+    if 'CLOCK_MONOTONIC' not in clock.implementation:
+        raise SystemExit(f'FAIL: time.monotonic_ns is {clock.implementation}, not CLOCK_MONOTONIC')
+    stream = None
+    if a.source == 'wav' and a.stream:
+        stream = json.loads(STREAMS_JSON.read_text())['streams'][a.stream]
+        if sha(a.wav) != stream['wav_sha256']:
+            raise SystemExit(f'FAIL: {a.wav} does not match the {a.stream} stream SHA256')
+    params, pipeline, backend = None, None, None
+    if a.mode == 'run':
+        if sha(PARAMS) != STAGE4_PARAMS_SHA256:
+            raise SystemExit('FAIL: the detection parameters are not the frozen Stage 4 file')
+        params = json.loads(PARAMS.read_text())['parameters']
+        if (params['window_samples'], params['hop_samples']) != (WINDOW, HOP):
+            raise SystemExit('FAIL: the frozen parameters were tuned for another window or hop')
+        front = MfccFrontEnd()
+        backend = OrtBackend(a.model) if a.backend == 'ort' else RknnBackend(a.model, a.core_mask)
+        noise = np.random.RandomState(WARMUP_SEED).randint(-3000, 3000, WINDOW).astype(np.int16)
+        x = front.features(waveform(noise))
+        for _ in range(a.warmup):                 # discarded, before capture starts
+            backend.infer(x)
+        pipeline = Pipeline(front, backend, params)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    mixer = mixer_state(a.mixer_card) if a.source == 'alsa' else None
+    load_pre, freq_pre, start = loadavg(), cpufreq_snapshot(), datetime.now(timezone.utc).isoformat()
+    proc = subprocess.Popen(capture_command(a, out / CAPTURE_META), stdout=subprocess.PIPE, bufsize=0)
+    child_cpus = proc_cpus(proc.pid)
+    t_start = time.monotonic_ns()
+    try:
+        n_frames, n_windows, events = capture_loop(proc, out, pipeline, out / PCM if a.save_pcm else None)
+    finally:
+        if backend:
+            backend.close()
+        if proc.poll() is None:
+            proc.terminate()
+        code = proc.wait()
+    t_end = time.monotonic_ns()
+    if code:
+        raise SystemExit(f'FAIL: ea_capture exited {code}; see {out / CAPTURE_META}')
+    capture_meta = json.loads((out / CAPTURE_META).read_text())
+    meta = {'utc_start': start, 'utc_end': datetime.now(timezone.utc).isoformat(), 'mode': a.mode,
+            'source': a.source, 'device': a.device if a.source == 'alsa' else None,
+            'wav_file': a.wav, 'wav_sha256': sha(a.wav) if a.wav else None, 'stream': a.stream,
+            'stream_wav_sha256': stream['wav_sha256'] if stream else None,
+            'frames': n_frames, 'windows': n_windows, 'events': len(events),
+            'monotonic_span_ns': [t_start, t_end],
+            'frames_sha256': sha(out / FRAMES), 'events_sha256': sha(out / EVENTS),
+            'windows_sha256': sha(out / WINDOWS) if pipeline else None,
+            'capture_pcm': str(out / PCM) if a.save_pcm else None,
+            'capture_pcm_sha256': sha(out / PCM) if a.save_pcm else None,
+            'capture_meta': capture_meta, 'capture_command': capture_command(a, out / CAPTURE_META),
+            'capture_binary_sha256': sha(a.capture_bin),
+            'capture_provenance': json.loads(CAPTURE_PROVENANCE.read_text()) if CAPTURE_PROVENANCE.exists() else None,
+            'capture_cpus_allowed': child_cpus, 'mixer_scontents': mixer,
+            'window_samples': WINDOW, 'hop_samples': HOP, 'frame_samples': FRAME, 'ring_capacity': RING_CAPACITY,
+            'warmup_calls': a.warmup if pipeline else 0,
+            'params_file': str(PARAMS) if params else None, 'params_sha256': sha(PARAMS) if params else None,
+            'parameters': params, 'backend': a.backend if pipeline else None,
+            'runtime': getattr(backend, 'runtime', None), 'runtime_version': getattr(backend, 'runtime_version', None),
+            'runtime_library': getattr(backend, 'runtime_library', None),
+            'model_file': a.model if pipeline else None, 'model_sha256': sha(a.model) if pipeline else None,
+            'feature_extractor': {'module': 'mfcc.py', 'sha256': sha(MFCC_SOURCE)} if pipeline else None,
+            'cpus_requested': requested, 'cpus_allowed': allowed,
+            'thread_env': {k: os.environ.get(k) for k in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS')},
+            'cpufreq_pre': freq_pre, 'cpufreq_post': cpufreq_snapshot(),
+            'monotonic_clock': {'implementation': clock.implementation, 'resolution': clock.resolution},
+            'timestamp_domains': {
+                'capture_sample_clock': 'frame index, window end_sample, gaps: edge-audio first_sample_index '
+                                        '(samples since stream start, advanced across announced loss)',
+                'host_monotonic_clock': 't_acquire_ns, t_hw_ns, t_pop_ns, t_read_ns, t_decision_ns: '
+                                        'CLOCK_MONOTONIC on this machine',
+                'stage_times': '*_us: perf_counter_ns durations of one window, never added to the above'},
+            'latency': 'acq_to_decision_us = t_decision_ns - t_acquire_ns(block ending at end_sample)',
+            'script_sha256': sha(__file__), 'numpy_version': np.__version__, **git_provenance(),
+            'container_image': os.environ.get('CONTAINER_IMAGE'),
+            'resolved_packages': resolved_packages(), 'host': host_provenance(),
+            'loadavg_pre': load_pre, 'loadavg_post': loadavg()}
+    (out / RUN).write_text(json.dumps(meta, indent=2) + '\n')
+    print(json.dumps({k: meta[k] for k in ('mode', 'source', 'frames', 'windows', 'events', 'cpus_allowed',
+                                           'capture_cpus_allowed')}, indent=2))
+    print(json.dumps(capture_meta['counters'], indent=2))
+
+
+# --- analysis -------------------------------------------------------------------
+
+def jsonl(path):
+    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+
+
+def load_live(d):
+    d = Path(d)
+    meta = json.loads((d / RUN).read_text())
+    for name, key in ((FRAMES, 'frames_sha256'), (EVENTS, 'events_sha256'), (WINDOWS, 'windows_sha256')):
+        if meta.get(key) and sha(d / name) != meta[key]:
+            raise SystemExit(f'FAIL: {d / name} does not match its run record')
+    frames, events = jsonl(d / FRAMES), jsonl(d / EVENTS)
+    windows = jsonl(d / WINDOWS) if meta.get('windows_sha256') else []
+    return meta, frames, events, windows
+
+
+def capture_summary(meta, frames, events):
+    """Integrity, cadence, clock mapping, and level of one capture."""
+    acct = loss_accounting(frames, events)
+    t_acq = np.array([f['t_acquire_ns'] for f in frames], np.int64)
+    ends = np.array([f['index'] + FRAME for f in frames], np.int64)
+    alsa = meta['source'] == 'alsa'
+    hw = [(f['hw_pos'], f['t_hw_ns']) for f in frames if f['t_hw_ns']]
+    zero_backlog = [f for f in frames if f['backlog'] == 0 and f['t_hw_ns']]
+    levels = np.array([f['level_dbfs'] for f in frames], np.float64)
+    finite = levels[np.isfinite(levels)]
+    duration_s = acct['capture_clock_end'] / SAMPLE_RATE
+    wall_s = (t_acq[-1] - t_acq[0]) / 1e9 if len(t_acq) > 1 else None
+    return {
+        'source': meta['source'], 'capture_counters': meta['capture_meta']['counters'],
+        'stop_reason': meta['capture_meta']['stop_reason'], 'adapter_fault': meta['capture_meta']['adapter_fault'],
+        'loss_accounting': acct, 'capture_seconds': duration_s,
+        'cadence': {'block_interval_us': distribution_us(np.diff(t_acq) / 1e3) if len(t_acq) > 1 else None,
+                    'sample_clock_s_per_monotonic_s': (ends[-1] - ends[0]) / SAMPLE_RATE / wall_s if wall_s else None},
+        'clock_fit_acquire': clock_fit(ends, t_acq),
+        'clock_fit_driver': clock_fit(*zip(*hw)) if alsa and len(hw) > 1 else None,
+        'driver_to_user_us': distribution_us([(f['t_acquire_ns'] - f['t_hw_ns']) / 1e3 for f in zero_backlog]),
+        'frames_with_backlog': sum(f['backlog'] > 0 for f in frames),
+        'backlog_samples_max': max((f['backlog'] for f in frames), default=0),
+        'pop_minus_acquire_us': distribution_us([(f['t_pop_ns'] - f['t_acquire_ns']) / 1e3 for f in frames]),
+        'read_minus_acquire_us': distribution_us([(f['t_read_ns'] - f['t_acquire_ns']) / 1e3 for f in frames]),
+        'queue_depth_max_frames': max((f['depth'] for f in frames), default=0),
+        'flags': {'clipped': sum(f['clipped'] for f in frames), 'silent': sum(f['silent'] for f in frames)},
+        'level_dbfs': None if not len(finite) else {
+            'median': float(np.median(finite)), 'p5': float(np.percentile(finite, 5)),
+            'p95': float(np.percentile(finite, 95)), 'p99_9': float(np.percentile(finite, 99.9)),
+            'max': float(finite.max()), 'frames_above_median_plus_20db': int(np.sum(finite > np.median(finite) + 20)),
+            'digital_zero_frames': int(np.sum(~np.isfinite(levels)))},
+        'peak_abs_max': max((f['peak_abs'] for f in frames), default=0),
+        'provenance': {k: meta.get(k) for k in (
+            'utc_start', 'utc_end', 'git_commit', 'git_dirty', 'script_sha256', 'capture_binary_sha256',
+            'cpus_requested', 'cpus_allowed', 'capture_cpus_allowed', 'loadavg_pre', 'loadavg_post',
+            'cpufreq_pre', 'cpufreq_post', 'capture_pcm_sha256', 'wav_sha256')},
+        'capture_configuration': {k: meta['capture_meta'].get(k) for k in (
+            'edge_audio_version', 'edge_audio_commit', 'alsa_lib_version', 'device', 'stream', 'alsa',
+            'cpus_allowed', 'sched_policy')}}
+
+
+def pipeline_summary(frames, windows, params):
+    """Window schedule, online = offline, decisions, and the latency distributions."""
+    acct = loss_accounting(frames, [])
+    seg, expect, due = 0, 0, []
+    for f in frames:
+        if f['index'] != expect:
+            seg = f['index']
+        due += due_windows(seg, expect, f['index'] + FRAME)
+        expect = f['index'] + FRAME
+    ends = [w['end_sample'] for w in windows]
+    probs = [None if w['logits'] is None else softmax(np.asarray(w['logits'], np.float32)) for w in windows]
+    steps = replay(ends, probs, params)
+    online = [(w['end_sample'], w['class']) for w in windows if w['decision']]
+    offline = [(e, s[1]) for e, s in zip(ends, steps) if s[3]]
+    score_diff = [abs(s[0] - w['score']) for s, w in zip(steps, windows) if s[0] is not None and w['score'] is not None]
+    scored = [w for w in windows if w['logits'] is not None]
+    return {'windows': len(windows), 'schedule_matches_capture_clock': ends == due,
+            'undefined_windows': sum(w['state'] == 'undefined' for w in windows),
+            'online_vs_offline': {'states_equal': [w['state'] for w in windows] == [s[2] for s in steps],
+                                  'decisions_equal': online == offline,
+                                  'score_max_abs_difference': max(score_diff, default=0.0)},
+            'decisions': [{'end_sample': w['end_sample'], 'class': w['class'], 'score': w['score'],
+                           'acq_to_decision_us': w['acq_to_decision_us']} for w in windows if w['decision']],
+            'max_keyword_score': max((w['score'] for w in windows if w['score'] is not None), default=None),
+            'acq_to_decision_us': distribution_us([w['acq_to_decision_us'] for w in windows]),
+            'acq_to_decision_us_decisions': distribution_us(
+                [w['acq_to_decision_us'] for w in windows if w['decision']]),
+            'acq_to_decision_us_by_a72_khz': by_frequency(windows),
+            'total_us_by_a72_khz': by_frequency(windows, key='total_us'),
+            'windows_over_one_hop': sum(w['acq_to_decision_us'] > HOP / SAMPLE_RATE * 1e6 for w in windows),
+            'over_hop_episodes_post_hoc': over_hop_episodes(
+                windows, {f['index'] + FRAME: f['t_read_ns'] for f in frames}),
+            'queue_depth_max_frames': max((w['queue_depth'] for w in windows), default=0),
+            'stages_us': {k: percentiles([w[k] for w in scored]) for k in TIMED if k != 'read_us'} if scored else None,
+            'loss': acct['lost_samples']}
+
+
+def compare_with_stage4(windows, stage4_dir, frames, segments, params):
+    """Digital injection vs Stage 4's board run on the same stream: the
+    schedule, the logits, the decisions, and, per hit, the onset -> decision
+    latency on the host monotonic clock against Stage 4's on the sample clock."""
+    from stream_eval import load_run
+    smeta, srows, sprobs = load_run(stage4_dir)
+    s_ends = [r['end_sample'] for r in srows]
+    ends = [w['end_sample'] for w in windows]
+    lx = np.array([w['logits'] if w['logits'] is not None else [np.nan] * 12 for w in windows], np.float64)
+    ly = np.array([r['logits'] if r['logits'] is not None else [np.nan] * 12 for r in srows], np.float64)
+    same_schedule = ends == s_ends
+    dx = [(w['end_sample'], w['class']) for w in windows if w['decision']]
+    dy = [(r['end_sample'], r['class']) for r in srows if r['decision']]
+    out = {'stage4_dir': str(stage4_dir), 'stage4_model_sha256': smeta['model_sha256'],
+           'schedule_identical': same_schedule,
+           'logits_bit_identical': bool(same_schedule and np.array_equal(lx, ly, equal_nan=True)),
+           'logits_max_abs_difference': float(np.nanmax(np.abs(lx - ly))) if same_schedule else None,
+           'decisions_identical': dx == dy, 'decisions': len(dx), 'stage4_decisions': len(dy)}
+    decisions = [(w['end_sample'], w['class'], w['score']) for w in windows if w['decision']]
+    events, scored = ledger(decisions, segments)
+    acquire = {f['index'] + FRAME: f['t_acquire_ns'] for f in frames}
+    t_dec = {w['end_sample']: w['t_decision_ns'] for w in windows}
+    diff, mono, quant = [], [], []
+    for e in events:
+        if e['kind'] != 'positive' or e['decision_end'] is None:
+            continue
+        block_end = (e['onset'] // FRAME + 1) * FRAME        # the block holding the onset sample
+        lat_m = (t_dec[e['decision_end']] - acquire[block_end]) / 1e9
+        lat_s = e['latency_samples'] / SAMPLE_RATE
+        mono.append(lat_m)
+        diff.append(lat_m - lat_s)
+        quant.append((block_end - e['onset']) / SAMPLE_RATE)
+    out['ledger'] = score_ledger(events, scored, len(frames) * FRAME / SAMPLE_RATE, params['refractory_samples'])
+    out['onset_to_decision_monotonic_s'] = latency_summary([v * SAMPLE_RATE for v in mono])
+    out['monotonic_minus_sample_clock_latency_s'] = None if not diff else {
+        'n': len(diff), 'median': float(np.median(diff)), 'p95': float(np.percentile(diff, 95)),
+        'min': float(min(diff)), 'max': float(max(diff)),
+        'onset_block_quantization_s': {'min': float(min(quant)), 'max': float(max(quant))}}
+    return out
+
+
+def analyze(a):
+    params = json.loads(PARAMS.read_text())['parameters']
+    result = {'params_sha256': sha(PARAMS), 'parameters': params}
+    if a.soak:
+        meta, frames, events, _ = load_live(a.soak)
+        result['soak'] = capture_summary(meta, frames, events)
+    if a.ambient:
+        meta, frames, events, windows = load_live(a.ambient)
+        cap = capture_summary(meta, frames, events)
+        pipe = pipeline_summary(frames, windows, params)
+        result['ambient'] = {**cap, 'pipeline': pipe,
+                             'false_activations': rate_per_hour(len(pipe['decisions']), cap['capture_seconds'])}
+    inject, inject_windows = [], []
+    for d in a.inject:
+        meta, frames, events, windows = load_live(d)
+        streams = json.loads(STREAMS_JSON.read_text())
+        if meta['stream_wav_sha256'] != streams['streams']['eval']['wav_sha256']:
+            raise SystemExit(f'FAIL: {d} is not the Stage 4 evaluation stream')
+        if sha(segments_csv('eval')) != streams['streams']['eval']['segments_csv_sha256']:
+            raise SystemExit('FAIL: the evaluation manifest differs from streams.json')
+        if meta['model_sha256'] != STAGE2['fp16_logits_rknn_sha256'] or meta['params_sha256'] != STAGE4_PARAMS_SHA256:
+            raise SystemExit(f'FAIL: {d} is not the Stage 4 board model / frozen parameters')
+        entry = {'dir': str(d), **capture_summary(meta, frames, events),
+                 'pipeline': pipeline_summary(frames, windows, params),
+                 'expected_windows': len(window_ends(streams['streams']['eval']['samples']))}
+        if a.stage4:
+            entry['vs_stage4'] = compare_with_stage4(windows, a.stage4, frames, read_segments('eval'), params)
+        inject.append(entry)
+        inject_windows.append(windows)
+    if inject:
+        result['inject'] = inject
+        if len(inject) > 1:
+            w = inject_windows
+            result['inject_determinism'] = {
+                'decisions_identical': [(x['end_sample'], x['class']) for x in w[0] if x['decision']]
+                == [(x['end_sample'], x['class']) for x in w[1] if x['decision']],
+                'logits_bit_identical': [x['logits'] for x in w[0]] == [x['logits'] for x in w[1]]}
+    if a.playback:
+        meta, frames, events, windows = load_live(a.playback)
+        cap = capture_summary(meta, frames, events)
+        with wave.open(str(Path(a.playback) / PCM)) as w:
+            captured = np.frombuffer(w.readframes(w.getnframes()), '<i2')
+        with wave.open(str(a.reference)) as w:
+            reference = np.frombuffer(w.readframes(w.getnframes()), '<i2')
+        if cap['loss_accounting']['lost_samples']:
+            raise SystemExit('FAIL: the playback capture lost samples; the saved PCM is not on one clock')
+        al = align_playback(reference, captured)
+        segs = map_segments(read_segments('eval'), al['offset_samples'], al['ratio'], len(captured))
+        decisions = [(w['end_sample'], w['class'], w['score']) for w in windows if w['decision']]
+        events_, scored = ledger(decisions, segs)
+        result['playback'] = {**cap, 'alignment': al, 'pipeline': pipeline_summary(frames, windows, params),
+                              'ledger': score_ledger(events_, scored, len(reference) / SAMPLE_RATE,
+                                                     params['refractory_samples']),
+                              'events': events_, 'decisions': scored}
+    Path(a.out).write_text(json.dumps(result, indent=2, default=float) + '\n')
+    brief = {}
+    for k in ('soak', 'ambient'):
+        if k in result:
+            r = result[k]
+            brief[k] = {'clean': r['loss_accounting']['clean'], 'seconds': r['capture_seconds'],
+                        'clock_fit_driver': r['clock_fit_driver'], 'level_dbfs': r['level_dbfs']}
+            if 'pipeline' in r:
+                brief[k].update({'decisions': r['pipeline']['decisions'],
+                                 'acq_to_decision_us': r['pipeline']['acq_to_decision_us']})
+    for r in result.get('inject', []):
+        brief.setdefault('inject', []).append({'clean': r['loss_accounting']['clean'],
+                                               'acq_to_decision_us': r['pipeline']['acq_to_decision_us'],
+                                               'vs_stage4': {k: v for k, v in r.get('vs_stage4', {}).items()
+                                                             if k != 'ledger'}})
+    print(json.dumps(brief, indent=2, default=float))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--mode', required=True, choices=['soak', 'run', 'analyze'])
+    p.add_argument('--source', choices=['alsa', 'wav'], default='alsa')
+    p.add_argument('--device', default='hw:1,0', help='ALSA capture PCM (ES8388: hw:1,0)')
+    p.add_argument('--wav', help='--source wav: the WAV released in real time')
+    p.add_argument('--stream', choices=['dev', 'eval'], help='--source wav: verify the WAV is this Stage 4 stream')
+    p.add_argument('--seconds', type=float, default=0, help='capture duration; 0 = to the end of the WAV')
+    p.add_argument('--queue', type=int, default=100, help='edge-audio frame queue capacity (frames of 20 ms)')
+    p.add_argument('--period', type=int, default=FRAME, help='ALSA period size request (frames)')
+    p.add_argument('--buffer', type=int, default=10 * FRAME, help='ALSA buffer size request (frames)')
+    p.add_argument('--capture-bin', default=str(CAPTURE_BIN))
+    p.add_argument('--mixer-card', default='1')
+    p.add_argument('--save-pcm', action='store_true', help='keep the delivered audio (board-side, gitignored)')
+    p.add_argument('--backend', choices=['ort', 'rknn'])
+    p.add_argument('--model')
+    p.add_argument('--core-mask', choices=list(RknnBackend.CORE_MASKS), default='0')
+    p.add_argument('--cpus', help="set this process's CPU affinity (kernel cpu-list) and verify it")
+    p.add_argument('--warmup', type=int, default=WARMUP)
+    p.add_argument('--out', help='soak/run: results dir; analyze: JSON report')
+    p.add_argument('--soak', help='analyze: soak run dir')
+    p.add_argument('--ambient', help='analyze: ambient live run dir')
+    p.add_argument('--inject', nargs='*', default=[], help='analyze: digital-injection run dirs')
+    p.add_argument('--stage4', help='analyze: the Stage 4 board run dir on the same stream')
+    p.add_argument('--playback', help='analyze: played-back reference run dir (operator)')
+    p.add_argument('--reference', help='analyze: the reference WAV that was played')
+    a = p.parse_args()
+    if not a.out:
+        p.error('--out is required')
+    if a.mode in ('soak', 'run'):
+        if a.source == 'wav' and not a.wav:
+            p.error('--source wav needs --wav')
+        if a.source == 'alsa' and not a.seconds:
+            p.error('--source alsa needs --seconds')
+    if a.mode == 'run' and not (a.backend and a.model):
+        p.error('--mode run needs --backend and --model')
+    if a.mode == 'analyze' and a.playback and not a.reference:
+        p.error('--playback needs --reference')
+    {'soak': run, 'run': run, 'analyze': analyze}[a.mode](a)
+
+
+if __name__ == '__main__':
+    main()

@@ -101,7 +101,22 @@ throughput against the real-time rate, never as latency. Detection
 parameters are tuned on a disjoint development stream and frozen before the
 evaluation stream runs. Misses are reported as k/n with a Wilson interval,
 and false activations as a count with the stream length and an exact Poisson
-rate per hour (`docs/results-kws-stage4.md`).
+rate per hour (`docs/results-kws-stage4.md`). KWS Stage 4b adds live
+acquisition, and with it a second clock. The capture sample clock
+(edge-audio's `first_sample_index`, advanced across announced loss) carries
+window ends and decisions. `CLOCK_MONOTONIC` carries acquisition and
+decision instants. The two are joined only by one anchor per 20 ms block:
+the instant the capture process held it, plus the ALSA driver's
+(position, timestamp) pair.
+- **Acquisition-to-decision latency** is defined entirely on
+  `CLOCK_MONOTONIC`, per window. It is reported per observed CPU
+  frequency, because the uncontrolled `ondemand` governor sets its mode.
+- **Capture loss** is counted from the hardware pointer and the bounded
+  queue, never inferred from time. Every gap must equal the loss its events
+  announce.
+- **A digitally injected reference** must reproduce the file-fed stage bit
+  for bit before live results are compared with it
+  (`docs/results-kws-stage4b.md`).
 
 ## Output validation
 
