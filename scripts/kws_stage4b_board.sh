@@ -98,11 +98,12 @@ mixer_apply() {   # $1: spec; refuses a control that does not take its value
 }
 
 mixer_guard() {   # $1: spec, $2: log; re-asserts any control that changed
+  set +e          # its own (background) subshell: a failed amixer call is logged, never ends the guard
   while :; do
     printf '%s\n' "$1" | while IFS='|' read -r name value; do
       got=$(mixer_get "$name")
       if [ "$got" != "$value" ]; then
-        amixer -q -c "$CARD" cset "name=$name" "$value"
+        amixer -q -c "$CARD" cset "name=$name" "$value" || echo "$(date -u +%FT%TZ) FAIL cset '$name' '$value'"
         echo "$(date -u +%FT%TZ) REASSERT '$name' was '$got' set '$value' now '$(mixer_get "$name")'"
       fi
     done >> "$2"
