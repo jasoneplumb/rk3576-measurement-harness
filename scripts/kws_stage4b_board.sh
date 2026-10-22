@@ -37,7 +37,13 @@
 #   - a mixer guard re-reads the case's controls every 10 s and re-asserts any
 #     that changed, logging each change (mixer_guard.log in the results dir);
 #   - full mixer contents of cards 1 (ES8388) and 2 (reSpeaker XVF3800) are
-#     saved before and after; the SAI loopback is disabled again on exit.
+#     saved before and after;
+#   - 'SAI1 SDI0 Loopback Switch' Disable written while the SAI is idle is
+#     lost: the capture input stays latched to the idle playback serializer
+#     and delivers digital zero, with the control reading Disable (addendum).
+#     It is therefore written while a capture runs, and every microphone run
+#     (and the exit of a loopback run) first checks that the ADC delivers
+#     non-zero samples.
 set -e
 MODEL=artifacts/kws_logits_rk3576.rknn
 WAV=artifacts/kws_stage4/eval_stream.wav
@@ -79,6 +85,7 @@ SAI1 SDI0 Loopback I2S LR Switch|0
 SAI1 Receive Mono Switch|0
 SAI1 Transmit Mono Switch|0"
 LOOPBACK_OFF="SAI1 SDI0 Loopback Switch|0"
+PROBE="$PY scripts/loopback_probe.py"
 
 mixer_get() { amixer -c "$CARD" cget "name=$1" | sed -n 's/^ *: values=//p'; }
 
@@ -104,6 +111,16 @@ mixer_guard() {   # $1: spec, $2: log; re-asserts any control that changed
   done
 }
 
+loopback_disable() {  # $1: level-check JSON; Disable only takes effect while the SAI runs
+  arecord -q -D hw:1,0 -f S16_LE -r 16000 -c 2 -d 2 /dev/null < /dev/null &
+  rec=$!
+  sleep 0.5
+  amixer -q -c "$CARD" cset "name=SAI1 SDI0 Loopback Switch" 1
+  amixer -q -c "$CARD" cset "name=SAI1 SDI0 Loopback Switch" 0
+  wait "$rec"
+  $PROBE --mode level --label adc_check --seconds 1 --require-signal --out "$1"
+}
+
 snapshot() {      # $1: dir, $2: tag
   for c in 1 2; do amixer -c "$c" contents > "$1/mixer_card${c}_$2.txt" 2>&1 || true; done
   { date -u +%FT%TZ; systemctl --user list-units --all --no-pager $AUDIO_UNITS 2>&1 || true
@@ -116,7 +133,7 @@ cleanup() {
   [ -n "$GUARD_PID" ] && kill "$GUARD_PID" 2>/dev/null || true
   [ -n "$PLAY_PID" ] && kill "$PLAY_PID" 2>/dev/null || true
   [ -n "$LIVE_PID" ] && kill "$LIVE_PID" 2>/dev/null || true
-  [ -n "$LOOPBACK_SET" ] && mixer_apply "$LOOPBACK_OFF" || true
+  [ -n "$LOOPBACK_SET" ] && loopback_disable "${DIR:-/tmp}/adc_check_exit.json" || true
   [ -n "$STOPPED" ] && systemctl --user start $STOPPED || true
 }
 trap cleanup EXIT
@@ -149,7 +166,13 @@ end() {           # $1: results dir
 probe() {         # $1: label, then loopback_probe.py options (default PCMs: raw hw:1,0)
   label=$1
   shift
-  $PY scripts/loopback_probe.py --mode probe --label "$label" --out "$DIR/$label" "$@"
+  $PROBE --mode probe --label "$label" --out "$DIR/$label" "$@"
+}
+
+level() {         # $1: label, then loopback_probe.py options (default: raw hw:1,0, mono)
+  label=$1
+  shift
+  $PROBE --mode level --label "$label" --seconds 2 --out "$DIR/$label.json" "$@"
 }
 
 fresh() {         # a playback run never lands in an existing dir
@@ -163,11 +186,13 @@ case "${1:-all}" in
   all)
     begin "${OUT}_soak" "$MIC_REGISTERED
 $LOOPBACK_OFF"
+    loopback_disable "${OUT}_soak/adc_check.json"
     $LIVE --mode soak --source alsa --seconds 1800 --out "${OUT}_soak"
     end "${OUT}_soak"
     date -u +%FT%TZ; uptime
     begin "${OUT}_ambient" "$MIC_REGISTERED
 $LOOPBACK_OFF"
+    loopback_disable "${OUT}_ambient/adc_check.json"
     $LIVE $RUN --source alsa --seconds 1800 --save-pcm --out "${OUT}_ambient"
     end "${OUT}_ambient"
     date -u +%FT%TZ; uptime
@@ -181,6 +206,7 @@ $LOOPBACK_OFF"
     if [ "$1" = playback ]; then SPEC=$MIC_REGISTERED; else SPEC=$MIC_ACOUSTIC; fi
     begin "$DIR" "$SPEC
 $LOOPBACK_OFF"
+    loopback_disable "$DIR/adc_check.json"
     echo "channel: $1 (onboard microphone, acoustic; loudspeaker played by the operator)" > "$DIR/channel.txt"
     $LIVE $RUN --source alsa --seconds 780 --save-pcm --out "$DIR"
     end "$DIR" ;;
@@ -194,6 +220,8 @@ $LOOPBACK_OFF"
 $LOOPBACK"
     echo "channel: wired digital loopback (SAI1 SDO0 -> SDI0, one clock domain, no sound; not acoustic)" \
       > "$DIR/channel.txt"
+    probe preflight --capture-device es8388_lb_capture --play-device es8388_lb_play --start 30 --mixer-cards 1
+    grep -q '"faithful": true' "$DIR/preflight/probe.json" || { echo "FAIL: pre-flight probe not faithful" >&2; exit 1; }
     $LIVE $RUN --source alsa --device es8388_lb_capture --seconds 780 --save-pcm --out "$DIR" &
     LIVE_PID=$!
     n=0
@@ -215,8 +243,10 @@ $LOOPBACK"
     DIR="${OUT}_loopback_bringup"
     fresh "$DIR"
     LOOPBACK_SET=1
-    begin "$DIR" "$MIC_REGISTERED
-$LOOPBACK" noguard
+    begin "$DIR" "$MIC_REGISTERED" noguard
+    loopback_disable "$DIR/adc_start.json"      # the ADC delivers: the loopback is off
+    mixer_apply "$LOOPBACK"                     # written idle: takes effect
+    level idle_enabled                          # digital zero: the idle playback serializer
     C2="--channels 2" P2="--play-channels 2"
     probe hw_c1_p1
     probe hw_c2_p2 $C2 $P2
@@ -238,14 +268,20 @@ $LOOPBACK" noguard
     for start in 30 200 450 640; do
       probe "frozen_$start" --capture-device es8388_lb_capture --play-device es8388_lb_play --start "$start"
     done
-    mixer_apply "$LOOPBACK_OFF"
+    mixer_apply "$LOOPBACK_OFF"                 # written idle: lost
+    level idle_disable_written
+    probe off_idle_c2_p2 $C2 $P2
+    loopback_disable "$DIR/adc_after_active_disable.json"
+    probe off_active_c2_p2 $C2 $P2
     XVF="--capture-device hw:2,0 --channels 2 --play-device es8388_lb_play"
-    probe off_c2_p2 $C2 $P2
     probe xvf_speech_30 $XVF --start 30
     probe xvf_speech_450 $XVF --start 450
     probe xvf_pink_92 $XVF --start 92.3 --seconds 2
     probe xvf_white_85 $XVF --start 85.35 --seconds 1.35
     end "$DIR"
+    for f in "$DIR"/*.json; do
+      $PY -c "import json, sys; r = json.load(open(sys.argv[1])); print(r['label'], r['channels'])" "$f"
+    done
     for f in "$DIR"/*/probe.json; do
       $PY -c "import json, sys; r = json.load(open(sys.argv[1])); print(r['label'], round(r['play_wall_s'], 2),
           [(c['channel'], c['faithful'], c['envelope_time_scale'] and c['envelope_time_scale']['scale'],

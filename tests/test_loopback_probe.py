@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import numpy as np
 
-from loopback_probe import (WINDOW_MIN_CORRELATION, check, envelope_time_scale, pearson_lags, rms_envelope,
+from loopback_probe import (WINDOW_MIN_CORRELATION, check, envelope_time_scale, levels, pearson_lags, rms_envelope,
                             window_correlations)
 
 RATE = 16000
@@ -110,6 +110,17 @@ class Windows(unittest.TestCase):
     def test_windows_past_the_capture_are_skipped(self):
         ref = bursty(1.0)
         self.assertEqual(len(window_correlations(ref, ref[:8000], 0, RATE)), 5)
+
+
+class Levels(unittest.TestCase):
+    def test_digital_zero_and_noise(self):
+        x = np.zeros((1000, 2), np.int16)
+        x[::2, 1] = np.array([-5, 5] * 250, np.int16)
+        lv = levels(x)
+        self.assertEqual(lv[0], {'channel': 0, 'rms_lsb': 0.0, 'peak_abs': 0, 'nonzero_fraction': 0.0})
+        self.assertEqual((lv[1]['peak_abs'], lv[1]['nonzero_fraction']), (5, 0.5))
+        self.assertAlmostEqual(lv[1]['rms_lsb'], np.sqrt(12.5))
+        self.assertEqual(len(levels(np.ones(10, np.int16))), 1)
 
 
 if __name__ == '__main__':

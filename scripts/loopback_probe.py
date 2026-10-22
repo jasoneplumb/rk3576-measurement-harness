@@ -31,6 +31,9 @@ faithful = |s - 1| <= SCALE_TOLERANCE and every non-silent window >= 0.9.
   --mode probe   on the board: arecord + aplay on raw hw: PCMs (no plug, no
                  resampling), then the checks per captured channel; one JSON.
   --mode check   the checks on an existing capture WAV.
+  --mode level   capture only: per-channel RMS, peak, and non-zero fraction.
+                 --require-signal fails on digital zero (all channels), the
+                 signature of a capture input latched to an idle loopback.
 """
 import argparse
 import json
@@ -118,6 +121,17 @@ def window_correlations(reference, captured, lag, rate, window_s=WINDOW_S, silen
         den = np.sqrt(np.dot(r, r) * np.dot(c, c))
         out.append(float(np.dot(r, c) / den) if den else 0.0)
     return out
+
+
+def levels(x):
+    """Per channel of an int16 capture ([n] or [n, channels]): RMS in LSB,
+    the peak, and the fraction of non-zero samples."""
+    x = np.asarray(x)
+    x = x.reshape(len(x), -1)
+    f = x.astype(np.float64)
+    return [{'channel': c, 'rms_lsb': float(np.sqrt(np.mean(f[:, c] ** 2))) if len(x) else 0.0,
+             'peak_abs': int(np.abs(f[:, c]).max()) if len(x) else 0,
+             'nonzero_fraction': float(np.mean(x[:, c] != 0)) if len(x) else 0.0} for c in range(x.shape[1])]
 
 
 def check(reference, captured, rate):
@@ -211,9 +225,26 @@ def print_brief(result):
                           'play_wall_s': result.get('play_wall_s')}))
 
 
+def level(a):
+    out = Path(a.out)
+    cap = out.with_suffix('.wav')
+    rec = subprocess.run(['arecord', '-q', '-D', a.capture_device, '-f', 'S16_LE', '-r', str(a.rate),
+                          '-c', str(a.channels), '-d', str(int(np.ceil(a.seconds))), str(cap)],
+                         capture_output=True, text=True)
+    if rec.returncode:
+        raise SystemExit(f'FAIL: arecord {rec.returncode}\n{rec.stderr}')
+    _, x = read_wav(cap)
+    result = {'utc': datetime.now(timezone.utc).isoformat(), 'label': a.label, 'capture_device': a.capture_device,
+              'channels': levels(x), 'mixer': {c: mixer_state(c) for c in a.mixer_cards}}
+    out.write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps({'label': a.label, 'channels': result['channels']}))
+    if a.require_signal and not any(c['nonzero_fraction'] for c in result['channels']):
+        raise SystemExit(f'FAIL: {a.capture_device} delivers digital zero')
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--mode', required=True, choices=['probe', 'check'])
+    p.add_argument('--mode', required=True, choices=['probe', 'check', 'level'])
     p.add_argument('--reference', default='artifacts/kws_stage4/eval_stream.wav')
     p.add_argument('--start', type=float, default=30.0, help='slice start in the reference (s)')
     p.add_argument('--seconds', type=float, default=5.0, help='slice length (s)')
@@ -226,11 +257,13 @@ def main():
     p.add_argument('--tail', type=float, default=1.5, help='capture runs this long past the slice (s)')
     p.add_argument('--mixer-cards', nargs='*', default=['1', '2'])
     p.add_argument('--label')
+    p.add_argument('--rate', type=int, default=16000, help='level: capture rate')
+    p.add_argument('--require-signal', action='store_true', help='level: fail on digital zero')
     p.add_argument('--capture', help='check: the captured WAV')
-    p.add_argument('--out', required=True, help='probe: output dir; check: JSON report')
+    p.add_argument('--out', required=True, help='probe: output dir; check, level: JSON report')
     a = p.parse_args()
-    if a.mode == 'probe':
-        probe(a)
+    if a.mode in ('probe', 'level'):
+        {'probe': probe, 'level': level}[a.mode](a)
         return
     if not a.capture:
         p.error('--mode check needs --capture')

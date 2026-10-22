@@ -771,6 +771,16 @@ latency per event on events both hit; no parameter retuned.
   - Both are channel maps only: no rate or format conversion.
   - Why 2 channels: on this SAI, a 1-channel stream on either side of the
     duplex pair is not faithful (bring-up below).
+- **The switch latches.** `Disable` written while the SAI is idle is lost:
+  the control reads Disable, but the capture input stays on the idle
+  serializer and delivers digital zero. Written while a capture runs, it
+  takes effect and persists. `Enable` takes effect when written idle. The
+  script therefore disables the loopback during a running capture, and checks
+  that the ADC then delivers non-zero samples (on exit of a loopback run and
+  before every microphone run).
+- **Pre-flight:** a 5 s probe of the frozen channel
+  (`scripts/loopback_probe.py`) runs right before the capture and must be
+  faithful, or the run is not started.
 - **Played file:** `artifacts/kws_stage4/eval_stream.wav` (`ef9c37f1…7c44`,
   checked by the script before playback), by `aplay`, starting 5 s after
   `live_eval` has written its first frame record. The capture lasts 780 s.
