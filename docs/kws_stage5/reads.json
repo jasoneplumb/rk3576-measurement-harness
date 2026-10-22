@@ -28,5 +28,65 @@
       "nominal_window_end": {"board_mark": {"label": "e1_end_window", "utc": "2026-10-22T19:10:48.034Z", "monotonic_s": 54041.253464536}}
     }
   },
-  "runs": {}
+  "runs": {
+    "e1": {
+      "condition": "idle baseline, user audio daemons active (boot default), no pipeline",
+      "start": {
+        "display_ah": 9.483,
+        "spot_v": 4.98,
+        "spot_a": 0.6,
+        "board_mark": {"label": "e1b_start", "utc": "2026-10-22T20:03:50.097Z", "monotonic_s": 57223.316568207}
+      },
+      "mid": {
+        "spot_v": 4.97,
+        "spot_a": 0.61,
+        "board_mark": {"label": "e1b_mid", "utc": "2026-10-22T20:19:00.909Z", "monotonic_s": 58134.129251019}
+      },
+      "end": {
+        "display_ah": 9.816,
+        "spot_v": 4.98,
+        "spot_a": 0.6,
+        "board_mark": {"label": "e1b_end", "utc": "2026-10-22T20:37:13.434Z", "monotonic_s": 59226.654258831}
+      }
+    },
+    "e2": {
+      "condition": "continuous listening: Stage 4b-equivalent live pipeline (rknn logits model, ALSA ES8388, A72-pinned, registered mixer + guard, user audio units stopped under keeper session), quiet room; detections incidental",
+      "start": {
+        "display_ah": 9.868,
+        "spot_v": 4.86,
+        "spot_a": 0.71,
+        "spot_note": "V/A read ~2 min after the start mark (operator follow-up); C register at the mark",
+        "board_mark": {"label": "e2_start", "utc": "2026-10-22T20:42:19.413Z", "monotonic_s": 59532.633116154}
+      },
+      "mid": {
+        "spot_v": 4.87,
+        "spot_a": 0.75,
+        "board_mark": {"label": "e2_mid", "utc": "2026-10-22T20:57:35.706Z", "monotonic_s": 60448.926136157}
+      },
+      "end": {
+        "display_ah": 10.254,
+        "spot_v": 4.82,
+        "spot_a": 0.71,
+        "board_mark": {"label": "e2_end", "utc": "2026-10-22T21:16:40.651Z", "monotonic_s": 61593.870997144},
+        "pipeline_alive_at_end_mark": true,
+        "frames_at_end_mark": 104425
+      }
+    },
+    "e3": {
+      "condition": "idle, user audio units stopped (keeper session holds the user manager); greeter (Debian-gdm) PipeWire pair running and unstoppable without sudo, as in E1/E2",
+      "start": {
+        "display_ah": 10.265,
+        "spot_v": 4.86,
+        "spot_a": 0.61,
+        "board_mark": {"label": "e3_start", "utc": "2026-10-22T21:17:41.776Z", "monotonic_s": 61654.996179611}
+      },
+      "mid_missed": "mid-run V/A spot read not reported by the operator (mark e3_mid logged at 21:32:51.919Z); E3 voltage average uses the start and end spots only — protocol deviation, recorded",
+      "end": {
+        "display_ah": 10.582,
+        "spot_v": 4.876,
+        "spot_a": 0.61,
+        "board_mark": {"label": "e3_end", "utc": "2026-10-22T21:48:55.295Z", "monotonic_s": 63528.514861034}
+      }
+    }
+  }
 }
