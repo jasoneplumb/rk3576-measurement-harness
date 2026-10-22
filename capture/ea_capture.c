@@ -274,8 +274,11 @@ static void *alsa_adapter(void *arg)
         uint32_t got = 0;
         while (got < FRAME) {
             snd_pcm_sframes_t r = snd_pcm_readi(pcm, buf + got, FRAME - got);
-            if (r == -EINTR && !g_stop)
+            if (r == -EINTR) {
+                if (g_stop) /* a requested stop interrupted the read: not a fault */
+                    goto out;
                 continue;
+            }
             if (r < 0) {
                 fail_adapter("snd_pcm_readi", (int)r);
                 goto out;
