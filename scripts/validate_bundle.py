@@ -10,6 +10,7 @@ for p in scripts:
     ast.parse(p.read_text(), filename=str(p))
 print(f'PASS: {len(scripts)} Python scripts parse cleanly')
 for f in ['Dockerfile', 'Dockerfile.rknn', 'Dockerfile.kws', 'requirements.txt', 'requirements-kws.txt', 'README.md',
-          'Makefile', 'CLAUDE.md', '.gitmodules', 'capture/ea_capture.c', 'capture/CMakeLists.txt']:
+          'Makefile', 'CLAUDE.md', '.gitmodules', 'capture/ea_capture.c', 'capture/CMakeLists.txt',
+          'capture/es8388_loopback.conf']:
     assert (root / f).exists(), f'missing {f}'
 print('PASS: required support files exist')

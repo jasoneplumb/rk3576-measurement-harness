@@ -66,6 +66,7 @@ CAPTURE_BIN = Path('artifacts/ea_capture')
 CAPTURE_PROVENANCE = Path('artifacts/ea_capture.provenance.json')
 STAGE4_PARAMS_SHA256 = '2c277491d61bd37a505134418e6ff939eb250f87e3c4d7d3af001db6f6deedac'   # frozen in Stage 4
 WARMUP_SEED = 7
+ALIGN_MIN_SCORE, ALIGN_MAX_DRIFT_PPM = 0.3, 1000.0   # registered for the played-back reference
 FRAMES, WINDOWS, EVENTS, RUN, PCM = 'frames.jsonl', 'windows.jsonl', 'events.jsonl', 'live_run.json', 'capture.wav'
 CAPTURE_META = 'capture_meta.json'
 
@@ -328,6 +329,57 @@ def map_segments(segments, offset, ratio, capture_end):
              'source': 'room', 'samples': capture_end - out[-1]['stream_end'], 'stream_start': out[-1]['stream_end'],
              'stream_end': capture_end}]
     return lead + out + tail
+
+
+def alignment_accepted(al, min_score=ALIGN_MIN_SCORE, max_drift_ppm=ALIGN_MAX_DRIFT_PPM):
+    """The registered rule: both probes reach min_score and the drift is
+    within +-max_drift_ppm; otherwise the comparison is declared failed."""
+    return bool(al['start_score'] >= min_score and al['end_score'] >= min_score
+                and abs(al['drift_ppm']) <= max_drift_ppm)
+
+
+def exactness(reference, captured, lag):
+    """Sample-by-sample identity of captured[lag:lag + len(reference)] with
+    the reference: the fraction identical, the first differing index, the
+    largest difference. None if the capture does not cover the reference."""
+    ref = np.asarray(reference, np.int64)
+    cap = np.asarray(captured, np.int64)[lag:lag + len(ref)]
+    if lag < 0 or len(cap) < len(ref):
+        return None
+    d = cap - ref
+    diff = np.flatnonzero(d)
+    return {'samples': len(ref), 'identical_fraction': float(np.mean(d == 0)),
+            'first_difference': int(diff[0]) if len(diff) else None, 'max_abs_difference': int(np.abs(d).max())}
+
+
+def compare_playback(events, decisions, s4_events, s4_decisions):
+    """The registered played-back comparison with Stage 4, paired by event:
+    misses by exact McNemar on the 200 positives; false activations attributed
+    to the stream (the room before and after it excluded, reported apart) by
+    the exact conditional binomial test at equal exposure (the same stream);
+    latency on events both hit, on each run's sample clock."""
+    from corpus_eval import mcnemar_exact
+    ex = {e['segment']: e for e in s4_events if e['kind'] == 'positive'}
+    ey = {e['segment']: e for e in events if e['kind'] == 'positive'}
+    if set(ex) != set(ey):
+        raise ValueError('the two ledgers do not hold the same positive events')
+    hit = {k: (ex[k]['decision_end'] is not None, ey[k]['decision_end'] is not None) for k in ex}
+    s4_only = sorted(k for k, (a, b) in hit.items() if a and not b)
+    pb_only = sorted(k for k, (a, b) in hit.items() if b and not a)
+    both = sorted(k for k, (a, b) in hit.items() if a and b)
+    diff = [(ey[k]['latency_samples'] - ex[k]['latency_samples']) / SAMPLE_RATE for k in both]
+    room = [d for d in decisions if d['outcome'] == 'filler' and d.get('filler_kind') == 'room']
+    fa_s4 = sum(d['outcome'] != 'hit' for d in s4_decisions)
+    fa_pb = sum(d['outcome'] != 'hit' for d in decisions) - len(room)
+    return {'positives': len(ex), 'hits_stage4': sum(a for a, _ in hit.values()),
+            'hits_playback': sum(b for _, b in hit.values()),
+            'hit_stage4_missed_playback': s4_only, 'hit_playback_missed_stage4': pb_only,
+            'misses_mcnemar_exact_p': mcnemar_exact(len(s4_only), len(pb_only)),
+            'false_activations': {'stage4': fa_s4, 'playback_stream': fa_pb, 'playback_room': len(room),
+                                  'exact_conditional_p': mcnemar_exact(fa_s4, fa_pb)},
+            'latency_playback_minus_stage4_s': None if not diff else {
+                'events_hit_by_both': len(diff), 'identical': sum(v == 0 for v in diff),
+                'median': float(np.median(diff)), 'min': float(min(diff)), 'max': float(max(diff))}}
 
 
 # --- the capture process -------------------------------------------------------
@@ -728,13 +780,26 @@ def analyze(a):
         if cap['loss_accounting']['lost_samples']:
             raise SystemExit('FAIL: the playback capture lost samples; the saved PCM is not on one clock')
         al = align_playback(reference, captured)
+        accepted = alignment_accepted(al)
         segs = map_segments(read_segments('eval'), al['offset_samples'], al['ratio'], len(captured))
         decisions = [(w['end_sample'], w['class'], w['score']) for w in windows if w['decision']]
         events_, scored = ledger(decisions, segs)
-        result['playback'] = {**cap, 'alignment': al, 'pipeline': pipeline_summary(frames, windows, params),
-                              'ledger': score_ledger(events_, scored, len(reference) / SAMPLE_RATE,
-                                                     params['refractory_samples']),
-                              'events': events_, 'decisions': scored}
+        pb = {**cap, 'alignment': {**al, 'accepted': accepted, 'rule': {
+                  'min_score': ALIGN_MIN_SCORE, 'max_abs_drift_ppm': ALIGN_MAX_DRIFT_PPM},
+                  'offset_mod_hop_samples': al['offset_samples'] % HOP},
+              'delivered_vs_reference_at_offset': exactness(reference, captured, al['offset_samples']),
+              'pipeline': pipeline_summary(frames, windows, params),
+              'ledger': score_ledger(events_, scored, len(reference) / SAMPLE_RATE, params['refractory_samples']),
+              'ledger_descriptive_only': not accepted, 'events': events_, 'decisions': scored}
+        if accepted and a.stage4:
+            from stream_eval import load_run
+            _, srows, _ = load_run(a.stage4)
+            s4_events, s4_scored = ledger([(r['end_sample'], r['class'], r['score']) for r in srows if r['decision']],
+                                          read_segments('eval'))
+            pb['vs_stage4'] = compare_playback(events_, scored, s4_events, s4_scored)
+        elif not accepted:
+            pb['vs_stage4'] = 'declared failed: alignment rejected by the registered rule'
+        result['playback'] = pb
     Path(a.out).write_text(json.dumps(result, indent=2, default=float) + '\n')
     brief = {}
     for k in ('soak', 'ambient'):
@@ -750,6 +815,13 @@ def analyze(a):
                                                'acq_to_decision_us': r['pipeline']['acq_to_decision_us'],
                                                'vs_stage4': {k: v for k, v in r.get('vs_stage4', {}).items()
                                                              if k != 'ledger'}})
+    if 'playback' in result:
+        r = result['playback']
+        brief['playback'] = {'clean': r['loss_accounting']['clean'], 'level_dbfs': r['level_dbfs'],
+                             'alignment': r['alignment'], 'delivered_vs_reference': r['delivered_vs_reference_at_offset'],
+                             'acq_to_decision_us': r['pipeline']['acq_to_decision_us'],
+                             'misses': r['ledger']['misses'], 'false_activations': r['ledger']['false_activations'],
+                             'latency': r['ledger']['latency_onset_to_decision'], 'vs_stage4': r.get('vs_stage4')}
     print(json.dumps(brief, indent=2, default=float))
 
 

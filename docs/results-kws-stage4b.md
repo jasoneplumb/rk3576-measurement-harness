@@ -727,3 +727,64 @@ were posted on issue #3.
 - **Long-term capture stability:** 30-minute runs only. edge-audio's own
   4-hour soak (K-03) applies to its own target and is not claimed here.
 - **Energy:** NOT measured at any of the three boundaries.
+
+## Addendum (2026-10-22 UTC): operator session and a silent reference channel
+
+The operator ran the played-back reference interactively with the
+orchestrating session. Four capture attempts did not produce an accepted
+comparison. This addendum documents them and the board's audio pitfalls they
+exposed. It also brings up a **silent channel that is not acoustic**, the
+SAI1 wired digital loopback, and runs the registered playback test case
+through it.
+
+### Channel definition (fixed before the loopback run)
+
+This is the only new pre-registration. The registered Stage 4b rules
+("Played-back reference") apply unchanged: integrity as in rule 1; alignment
+accepted only if both probes reach a normalized correlation ≥ 0.3 and the
+drift is within ±1000 ppm; misses by exact McNemar on the 200 paired events
+against Stage 4; false activations by the exact conditional binomial test;
+latency per event on events both hit; no parameter retuned.
+
+**Wired digital loopback** (`scripts/kws_stage4b_board.sh playback-loopback`):
+- **What it is:** the RK3576 SAI1 playback serializer (SDO0) routed into its
+  own capture input (SDI0), inside the SoC. One clock domain, no codec, no
+  sound. It is **not** an acoustic channel, and its result is not an
+  acoustic result.
+- **Mixer** (card 1, `amixer -c 1 cset name=<control> <value>`; set, read
+  back, and guarded by the script):
+
+  | Control | Value |
+  |---|---|
+  | `SAI1 SDI0 Loopback Switch` | 1 (Enable) |
+  | `SAI1 SDI0 Loopback Src Select` | 0 (From SDO0) |
+  | `SAI1 SDI0 Loopback I2S LR Switch` | 0 (Disable: both slots carry the loopback) |
+  | `SAI1 Receive Mono Switch`, `SAI1 Transmit Mono Switch` | 0, 0 (Disable) |
+  | microphone controls (unused by this channel) | the registered state: `Main Mic Switch` on, `Headset Mic Switch` off, `Left PGA Mux` 2 (DifferentialL), `Differential Mux` 0 (Line 1), `Left Channel Capture Volume` 3 |
+
+- **PCMs** (`capture/es8388_loopback.conf`, loaded through
+  `ALSA_CONFIG_PATH`; `~/.asoundrc` is not used):
+  - capture `es8388_lb_capture`: a `route` view of `hw:1,0` at 2 channels,
+    S16_LE, 16 kHz, delivering slot 0 as mono to `ea_capture`;
+  - playback `es8388_lb_play`: a `route` view of `hw:1,0` at 2 channels,
+    putting the mono evaluation stream on both slots.
+  - Both are channel maps only: no rate or format conversion.
+  - Why 2 channels: on this SAI, a 1-channel stream on either side of the
+    duplex pair is not faithful (bring-up below).
+- **Played file:** `artifacts/kws_stage4/eval_stream.wav` (`ef9c37f1…7c44`,
+  checked by the script before playback), by `aplay`, starting 5 s after
+  `live_eval` has written its first frame record. The capture lasts 780 s.
+- **Everything else as registered:** `live_eval.py --mode run`, the frozen
+  model and parameters, A72 pinning, period 320, buffer 3200.
+- **Analysis:** `make kws-stage4b-analyze`. The registered acceptance rule,
+  the McNemar and binomial comparisons, and the both-hit latency were not
+  implemented in `live_eval.py --mode analyze` when Stage 4b merged. They were
+  added (`alignment_accepted`, `compare_playback`) and committed with this
+  definition, before the run. The descriptive
+  `delivered_vs_reference_at_offset` check counts the captured samples
+  identical to the reference at the aligned offset.
+- **Prediction (not a gate):** alignment accepted with drift 0 ppm (one
+  clock), delivered audio identical to the reference except a few
+  milliseconds at the end of playback, and a ledger close to Stage 4's. It
+  will not be bit-identical: the capture's window grid falls at an arbitrary
+  phase of the stream (offset mod 640 samples), unlike Stage 4's file reader.

@@ -13,8 +13,9 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import numpy as np
 
 from live_eval import (FLAG_CLIPPED, FLAG_DISCONTINUITY, FLAG_NO_ANCHOR, FRAME, RECORD, REC_EVENT, REC_FRAME,
-                       align_playback, by_frequency, clock_fit, detector_step, due_windows, level_dbfs, loss_accounting,
-                       map_segments, over_hop_episodes, parse_record, records, replay, xcorr_lag)
+                       align_playback, alignment_accepted, by_frequency, clock_fit, compare_playback, detector_step,
+                       due_windows, exactness, level_dbfs, loss_accounting, map_segments, over_hop_episodes,
+                       parse_record, records, replay, xcorr_lag)
 from stream_eval import HOP, WINDOW, Detector
 
 PARAMS = {'smoothing_windows': 2, 'threshold': 0.8, 'refractory_samples': 32000}
@@ -250,6 +251,50 @@ class PlaybackAlignment(unittest.TestCase):
         self.assertEqual([(s['kind'], s['stream_start'], s['stream_end']) for s in out],
                          [('room', 0, 1000), ('silence', 1000, 17000), ('positive', 17000, 33000),
                           ('room', 33000, 40000)])
+
+    def test_registered_acceptance_rule(self):
+        ok = {'start_score': 0.3, 'end_score': 0.9, 'drift_ppm': -1000.0}
+        self.assertTrue(alignment_accepted(ok))
+        for bad in ({'start_score': 0.299}, {'end_score': 0.104}, {'drift_ppm': 1000.5}):
+            self.assertFalse(alignment_accepted({**ok, **bad}))
+
+    def test_exactness(self):
+        ref = np.arange(-50, 50, dtype=np.int16)
+        cap = np.concatenate([np.zeros(7, np.int16), ref, np.zeros(3, np.int16)])
+        self.assertEqual(exactness(ref, cap, 7), {'samples': 100, 'identical_fraction': 1.0,
+                                                  'first_difference': None, 'max_abs_difference': 0})
+        cap[7 + 98:7 + 100] = 0                              # a truncated tail
+        e = exactness(ref, cap, 7)
+        self.assertEqual((e['first_difference'], e['max_abs_difference']), (98, 49))
+        self.assertIsNone(exactness(ref, cap, 20))           # the capture does not cover the reference
+
+
+class PlaybackComparison(unittest.TestCase):
+    @staticmethod
+    def events(hits):
+        """Positives 0..len-1 (hit: latency in samples, or None), one negative word."""
+        out = [{'segment': k, 'kind': 'positive', 'decision_end': None if v is None else 1000 * k + v,
+                'latency_samples': v} for k, v in enumerate(hits)]
+        return out + [{'segment': 99, 'kind': 'negative', 'decision_end': None, 'latency_samples': None}]
+
+    def test_paired_misses_false_activations_and_latency(self):
+        s4 = self.events([8000, 8000, None, 9600, None])
+        pb = self.events([8000, None, 12000, 10240, None])
+        fa = [{'outcome': 'wrong_class'}, {'outcome': 'negative_word'}]
+        room = {'outcome': 'filler', 'filler_kind': 'room'}
+        c = compare_playback(pb, fa + [{'outcome': 'hit'}, room, {'outcome': 'filler', 'filler_kind': 'noise'}],
+                             s4, [{'outcome': 'hit'}, {'outcome': 'duplicate'}])
+        self.assertEqual((c['hits_stage4'], c['hits_playback']), (3, 3))
+        self.assertEqual((c['hit_stage4_missed_playback'], c['hit_playback_missed_stage4']), ([1], [2]))
+        self.assertEqual(c['misses_mcnemar_exact_p'], 1.0)
+        self.assertEqual(c['false_activations'],
+                         {'stage4': 1, 'playback_stream': 3, 'playback_room': 1, 'exact_conditional_p': 0.625})
+        self.assertEqual(c['latency_playback_minus_stage4_s'],
+                         {'events_hit_by_both': 2, 'identical': 1, 'median': 0.02, 'min': 0.0, 'max': 0.04})
+
+    def test_refuses_unpaired_ledgers(self):
+        with self.assertRaises(ValueError):
+            compare_playback(self.events([1, 2]), [], self.events([1]), [])
 
 
 if __name__ == '__main__':
