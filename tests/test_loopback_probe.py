@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import numpy as np
 
 from loopback_probe import (WINDOW_MIN_CORRELATION, check, envelope_time_scale, levels, pearson_lags, rms_envelope,
-                            window_correlations)
+                            window_correlations, xruns)
 
 RATE = 16000
 
@@ -121,6 +121,15 @@ class Levels(unittest.TestCase):
         self.assertEqual((lv[1]['peak_abs'], lv[1]['nonzero_fraction']), (5, 0.5))
         self.assertAlmostEqual(lv[1]['rms_lsb'], np.sqrt(12.5))
         self.assertEqual(len(levels(np.ones(10, np.int16))), 1)
+
+
+class Xruns(unittest.TestCase):
+    def test_arecord_overrun_and_aplay_underrun(self):
+        err = ("Recording WAVE 'c.wav' : Signed 16 bit Little Endian, Rate 16000 Hz, Stereo\n"
+               "overrun!!! (at least 119.788 ms long)\nStatus:\n  state       : XRUN\n")
+        self.assertEqual(xruns(err), ['overrun!!! (at least 119.788 ms long)'])
+        self.assertEqual(xruns('underrun!!! (at least 3.1 ms long)\n'), ['underrun!!! (at least 3.1 ms long)'])
+        self.assertEqual(xruns("Playing WAVE 'p.wav'\n  stop_threshold   : 8000\n"), [])
 
 
 if __name__ == '__main__':

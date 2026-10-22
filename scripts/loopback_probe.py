@@ -26,7 +26,10 @@ The played file is the slice followed by PAD_S of digital silence: stopping a
 playback loses its last few milliseconds before they reach the serializer
 (observed: 72 samples), and the pad is what is lost instead.
 
-faithful = |s - 1| <= SCALE_TOLERANCE and every non-silent window >= 0.9.
+faithful = |s - 1| <= SCALE_TOLERANCE and every non-silent window >= 0.9,
+and (probe) neither arecord nor aplay reported an xrun: an overrun or
+underrun breaks the capture's sample clock, so the checks above no longer
+describe the channel.
 
   --mode probe   on the board: arecord + aplay on raw hw: PCMs (no plug, no
                  resampling), then the checks per captured channel; one JSON.
@@ -45,6 +48,7 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmark import git_provenance, sha
 from live_eval import exactness, mixer_state, xcorr_lag
 
 ENVELOPE_HOP_S = 0.010
@@ -52,6 +56,7 @@ SCALES = np.round(np.arange(0.5, 2.0 + 1e-9, 0.005), 3)
 FINE_STEP = 0.0005
 SCALE_TOLERANCE = 0.005                      # one step of the coarse grid
 PAD_S = 0.25
+CAPTURE_BUFFER_US = 2_000_000                # arecord writes its WAV in the reading thread: absorb I/O stalls
 WINDOW_S = 0.1
 WINDOW_MIN_CORRELATION = 0.9
 SILENT_DBFS = -60.0                          # edge-audio's silence threshold (frame RMS)
@@ -134,6 +139,12 @@ def levels(x):
              'nonzero_fraction': float(np.mean(x[:, c] != 0)) if len(x) else 0.0} for c in range(x.shape[1])]
 
 
+def xruns(alsa_utility_stderr):
+    """The overrun / underrun reports in an arecord or aplay stderr."""
+    return [line.strip() for line in alsa_utility_stderr.splitlines()
+            if 'overrun' in line.lower() or 'underrun' in line.lower()]
+
+
 def check(reference, captured, rate):
     """All three checks of one captured channel against the played slice."""
     lag, score = xcorr_lag(reference, captured, len(captured) - len(reference))
@@ -189,7 +200,7 @@ def probe(a):
     record_s = int(np.ceil(a.seconds + a.pad + a.lead + a.tail))
     mixers = {c: mixer_state(c) for c in a.mixer_cards}
     rec = subprocess.Popen(['arecord', '-v', '-D', a.capture_device, '-f', 'S16_LE', '-r', str(rate),
-                            '-c', str(a.channels), '-d', str(record_s), str(cap_path)],
+                            '-c', str(a.channels), '-B', str(CAPTURE_BUFFER_US), '-d', str(record_s), str(cap_path)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     time.sleep(a.lead)
     t0 = time.monotonic()
@@ -201,15 +212,20 @@ def probe(a):
     cap_rate, cap = read_wav(cap_path)
     if cap_rate != rate:
         raise SystemExit(f'FAIL: captured at {cap_rate} Hz, expected {rate}')
-    result = {'utc': datetime.now(timezone.utc).isoformat(), 'label': a.label,
+    xr = {'arecord': xruns(rec_err), 'aplay': xruns(ply.stderr)}
+    channels = [{'channel': ch, 'peak_abs': int(np.abs(cap[:, ch].astype(np.int32)).max()),
+                 **check(ref, cap[:, ch], rate)} for ch in range(cap.shape[1])]
+    if xr['arecord'] or xr['aplay']:
+        for c in channels:
+            c['faithful'] = False
+    result = {'utc': datetime.now(timezone.utc).isoformat(), 'label': a.label, 'xruns': xr,
               'reference': a.reference, 'slice_start_s': a.start, 'slice_seconds': a.seconds, 'pad_s': a.pad,
               'rate': rate,
               'capture_device': a.capture_device, 'capture_channels': a.channels,
               'play_device': a.play_device, 'play_channels': a.play_channels,
               'play_wall_s': play_wall_s, 'played_seconds': len(ref) / rate,
               'arecord_setup': rec_err, 'aplay_setup': ply.stderr, 'mixer_before': mixers,
-              'channels': [{'channel': ch, 'peak_abs': int(np.abs(cap[:, ch].astype(np.int32)).max()),
-                            **check(ref, cap[:, ch], rate)} for ch in range(cap.shape[1])]}
+              'script_sha256': sha(__file__), **git_provenance(), 'channels': channels}
     (out / 'probe.json').write_text(json.dumps(result, indent=2) + '\n')
     print_brief(result)
     return result
@@ -222,7 +238,7 @@ def print_brief(result):
                           'faithful': c['faithful'], 'scale': s and s['scale'], 'scale_score': s and s['score'],
                           'lag_s': c['lag_s'], 'window_min': w['min'], 'window_median': w['median'],
                           'identical_fraction': e and e['identical_fraction'],
-                          'play_wall_s': result.get('play_wall_s')}))
+                          'play_wall_s': result.get('play_wall_s'), 'xruns': result.get('xruns')}))
 
 
 def level(a):
@@ -235,7 +251,8 @@ def level(a):
         raise SystemExit(f'FAIL: arecord {rec.returncode}\n{rec.stderr}')
     _, x = read_wav(cap)
     result = {'utc': datetime.now(timezone.utc).isoformat(), 'label': a.label, 'capture_device': a.capture_device,
-              'channels': levels(x), 'mixer': {c: mixer_state(c) for c in a.mixer_cards}}
+              'channels': levels(x), 'mixer': {c: mixer_state(c) for c in a.mixer_cards},
+              'script_sha256': sha(__file__), **git_provenance()}
     out.write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({'label': a.label, 'channels': result['channels']}))
     if a.require_signal and not any(c['nonzero_fraction'] for c in result['channels']):
