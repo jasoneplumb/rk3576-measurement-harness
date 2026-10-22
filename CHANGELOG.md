@@ -146,6 +146,35 @@ All notable changes to this project are documented here. The format follows
   - `scripts/kws_stage4b_board.sh` holds the board protocol: soak, ambient,
     two injections, and `playback` for the operator.
   - `make kws-stage4b-analyze` produces the analysis.
+- KWS Stage 4b addendum (#3): a silent played-back reference channel and
+  the operator session's audio findings. The channel definition was pushed
+  before the registered run; the registered rules are unchanged.
+  - `capture/es8388_loopback.conf`: 2-channel `route` views of `hw:1,0`
+    (`es8388_lb_capture`, `es8388_lb_play`) for the SAI1 wired digital
+    loopback, loaded through `ALSA_CONFIG_PATH`. They map channels only.
+  - `scripts/loopback_probe.py` has three modes:
+    - `probe`: plays a slice of the evaluation stream while recording;
+    - `check`: checks a capture against the slice by envelope time scale,
+      fixed-lag window correlation, and bit identity, and fails on any
+      `arecord`/`aplay` xrun;
+    - `level`: per-channel capture levels; `--require-signal` detects
+      digital zero.
+  - `scripts/kws_stage4b_board.sh`:
+    - every case applies a mixer spec read back and guarded (`Headset Mic`
+      off, PGA, differential mux), with a 10 s guard logged to
+      `mixer_guard.log`;
+    - the user PipeWire/WirePlumber units (and their sockets) are stopped
+      around captures and restored;
+    - `amixer contents` of cards 1 and 2 is saved before and after;
+    - the SAI loopback is disabled during a running capture, and the ADC
+      must deliver non-zero samples before a microphone run;
+    - new cases `playback-acoustic`, `playback-loopback` (with a pre-flight
+      probe), and `loopback-bringup`.
+  - `live_eval.py --mode analyze` implements the registered playback
+    comparison: the alignment acceptance rule, exact McNemar on misses and
+    the exact conditional binomial on false activations vs Stage 4, the
+    both-hit latency, and a delivered-vs-reference identity check. The run
+    path is unchanged.
 
 ### Findings
 - Upstream's `kws_ref_model_float32.tflite` is not fp32: its conv weights
@@ -246,7 +275,37 @@ All notable changes to this project are documented here. The format follows
   - **The registered L_ad maximum (< 80 ms) was missed.**
   - **Difference from Stage 4 on the injected reference:** −15.9 to +11.0
     ms per hit (median −5 ms).
-  - **The played-back acoustic comparison is pending the operator.**
+  - **Played-back reference, acoustic:** four operator attempts, all
+    rejected by the registered alignment rule (probe scores 0.032–0.144 vs
+    0.3). The onboard microphone heard a loudspeaker once (−24.2 dBFS, both
+    PGAs at step 8, `Headset Mic` off).
+- KWS Stage 4b addendum (`docs/results-kws-stage4b.md`):
+  - **Wired digital loopback** (SAI1 SDO0 → SDI0, not acoustic):
+    - alignment accepted at 0 ppm drift;
+    - delivered audio identical to the reference on all 10,619,186 samples;
+    - misses 36/200 = 18.0% vs Stage 4's 42 (exact McNemar p = 0.070);
+    - false activations 12 vs 17 (p = 0.46);
+    - both-hit latency +18.19 ms median, exactly the window-grid phase
+      (offset 91,229 ≡ 349 mod 640, so window ends fall at stream samples
+      ≡ 291 mod 640); 111/157 decide at the nearest grid window;
+    - L_ad median 3.86 ms, max 105 ms;
+    - capture clock +37.39 ppm against `CLOCK_MONOTONIC`.
+  - **The SAI is faithful only at 2 channels on both sides.** Mono playback
+    on `hw:1,0` is consumed two samples per frame (a 5.25 s file plays in
+    2.7 s). A mono capture beside a stereo playback is warped. The SAI mono
+    switches change neither.
+  - **The loopback switch latches:** `Disable` written while the SAI is
+    idle is lost, and the capture input stays digital zero while the control
+    reads Disable. Written during a capture, it works.
+  - **The board boots routed to the headset jack** (`Main Mic` off,
+    `Headset Mic` on). The registered soak and ambient runs had `Headset Mic`
+    on.
+  - **WirePlumber rewrote the ES8388 mixer mid-run.** The greeter's
+    PipeWire pair cannot be stopped without sudo.
+  - **reSpeaker XVF3800:** its processed USB outputs are not
+    waveform-transparent. With verified 1× playback, the median window
+    correlation stays ≤ 0.30, against 1.000 for a faithful channel. It is treated as a
+    voice sensor.
 
 ## [0.5.0] - 2026-10-21
 

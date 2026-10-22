@@ -11,8 +11,10 @@ The decisive measurements are:
 - **the difference from Stage 4** on the same reference signal.
   - **Digitally:** Stage 4's evaluation stream, released in real time
     through the same capture path minus the microphone.
-  - **Acoustically:** the stream played into the microphone. This step
-    needs the operator and is pending.
+  - **Played back:** the stream played into a capture channel by a real
+    playback device. Acoustically (into the microphone), with the operator,
+    it was attempted four times and not accepted. Through the SAI1 wired
+    digital loopback (not acoustic) it was measured: see the addendum.
 
 This document is committed in two steps, as in Stages 1–4:
 
@@ -38,7 +40,7 @@ any registered board run. Every run executed the pre-registered code.
 | L_ad, windows that fired | none fired | median 3.86 / 3.86 ms, max 13.6 / 13.4 ms (175 decisions) |
 | Decisions | **0** in 30 min: 0/h, exact Poisson 95% upper bound 7.4/h | **identical to Stage 4**: same 175 decisions, 42/200 misses, 17 false activations, latency median 0.769 s on the sample clock |
 | Difference from Stage 4, per hit (onset → decision on the monotonic clock, minus Stage 4's sample-clock latency) | — | median −5.5 / −4.8 ms, range −15.9 to +11.0 ms (158 hits) |
-| Played-back reference | **pending operator** | |
+| Played-back reference | acoustic: **4 attempts, none accepted** (addendum) | **wired digital loopback** (not acoustic): alignment accepted at 0 ppm, delivered audio identical to the reference on every sample; misses 36/200 vs Stage 4's 42 (McNemar p = 0.070), false activations 12 vs 17 (p = 0.46), both-hit latency +18.19 ms median = the window-grid phase (addendum) |
 
 - **The live path reproduces Stage 4 exactly.**
   - The evaluation stream, released at 16 kHz through `ea_capture`,
@@ -696,10 +698,11 @@ reported, not compared bit for bit.
 Raw records, run records, the delivered audio, and the analysis JSON stay
 out of git (`results_board_kws*`, `results_kws*`).
 
-### Played-back reference: pending operator
+### Played-back reference: see the addendum
 
-Not run, not simulated. The instructions (above, "Played-back reference")
-were posted on issue #3.
+Not run when Stage 4b merged. The instructions (above, "Played-back
+reference") were posted on issue #3. The operator's attempts and the wired
+digital loopback run are in the addendum below.
 - **Prepared on the evaluation stream itself:** the alignment was checked
   on a synthetic capture: the stream delayed 23.4 s, resampled +37 ppm,
   attenuated 26 dB, with 8 LSB noise added.
@@ -712,8 +715,8 @@ were posted on issue #3.
 ### What this does not show
 
 - **Acoustic behavior:** the microphone's response, acoustic false
-  activations, and the played-back difference from Stage 4 are pending the
-  operator.
+  activations, and the acoustic played-back difference from Stage 4. The
+  addendum's attempts did not produce an accepted alignment.
 - **Latency outside L_ad:** the codec's ADC and filter group delay and the
   acoustic path are not measured. Nor is the DMA accumulation of a block's
   earlier samples, which does not enter L_ad.
@@ -726,4 +729,359 @@ were posted on issue #3.
 - **Loss behavior under a stall longer than ≈ 3.9 s:** not exercised.
 - **Long-term capture stability:** 30-minute runs only. edge-audio's own
   4-hour soak (K-03) applies to its own target and is not claimed here.
+- **Energy:** NOT measured at any of the three boundaries.
+
+## Addendum (2026-10-22 UTC): operator session and a silent reference channel
+
+The operator ran the played-back reference interactively with the
+orchestrating session. Four capture attempts did not produce an accepted
+comparison. This addendum documents them and the board's audio pitfalls they
+exposed. It also brings up a **silent channel that is not acoustic**, the
+SAI1 wired digital loopback, and runs the registered playback test case
+through it.
+
+### Channel definition (fixed before the loopback run)
+
+This is the only new pre-registration. The registered Stage 4b rules
+("Played-back reference") apply unchanged: integrity as in rule 1; alignment
+accepted only if both probes reach a normalized correlation ≥ 0.3 and the
+drift is within ±1000 ppm; misses by exact McNemar on the 200 paired events
+against Stage 4; false activations by the exact conditional binomial test;
+latency per event on events both hit; no parameter retuned.
+
+**Wired digital loopback** (`scripts/kws_stage4b_board.sh playback-loopback`):
+- **What it is:** the RK3576 SAI1 playback serializer (SDO0) routed into its
+  own capture input (SDI0), inside the SoC. One clock domain, no codec, no
+  sound. It is **not** an acoustic channel, and its result is not an
+  acoustic result.
+- **Mixer** (card 1, `amixer -c 1 cset name=<control> <value>`; set, read
+  back, and guarded by the script):
+
+  | Control | Value |
+  |---|---|
+  | `SAI1 SDI0 Loopback Switch` | 1 (Enable) |
+  | `SAI1 SDI0 Loopback Src Select` | 0 (From SDO0) |
+  | `SAI1 SDI0 Loopback I2S LR Switch` | 0 (Disable: both slots carry the loopback) |
+  | `SAI1 Receive Mono Switch`, `SAI1 Transmit Mono Switch` | 0, 0 (Disable) |
+  | microphone controls (unused by this channel) | the registered state: `Main Mic Switch` on, `Headset Mic Switch` off, `Left PGA Mux` 2 (DifferentialL), `Differential Mux` 0 (Line 1), `Left Channel Capture Volume` 3 |
+
+- **PCMs** (`capture/es8388_loopback.conf`, loaded through
+  `ALSA_CONFIG_PATH`; `~/.asoundrc` is not used):
+  - capture `es8388_lb_capture`: a `route` view of `hw:1,0` at 2 channels,
+    S16_LE, 16 kHz, delivering slot 0 as mono to `ea_capture`;
+  - playback `es8388_lb_play`: a `route` view of `hw:1,0` at 2 channels,
+    putting the mono evaluation stream on both slots.
+  - Both are channel maps only: no rate or format conversion.
+  - Why 2 channels: on this SAI, a 1-channel stream on either side of the
+    duplex pair is not faithful (bring-up below).
+- **The switch latches.** `Disable` written while the SAI is idle is lost:
+  the control reads Disable, but the capture input stays on the idle
+  serializer and delivers digital zero. Written while a capture runs, it
+  takes effect and persists. `Enable` takes effect when written idle. The
+  script therefore disables the loopback during a running capture, and checks
+  that the ADC then delivers non-zero samples (on exit of a loopback run and
+  before every microphone run).
+- **Pre-flight:** a 5 s probe of the frozen channel
+  (`scripts/loopback_probe.py`) runs right before the capture and must be
+  faithful, or the run is not started.
+- **Played file:** `artifacts/kws_stage4/eval_stream.wav` (`ef9c37f1…7c44`,
+  checked by the script before playback), by `aplay`, starting 5 s after
+  `live_eval` has written its first frame record. The capture lasts 780 s.
+- **Everything else as registered:** `live_eval.py --mode run`, the frozen
+  model and parameters, A72 pinning, period 320, buffer 3200.
+- **Analysis:** `make kws-stage4b-analyze`. The registered acceptance rule,
+  the McNemar and binomial comparisons, and the both-hit latency were not
+  implemented in `live_eval.py --mode analyze` when Stage 4b merged. They were
+  added (`alignment_accepted`, `compare_playback`) and committed with this
+  definition, before the run. The descriptive
+  `delivered_vs_reference_at_offset` check counts the captured samples
+  identical to the reference at the aligned offset.
+- **Prediction (not a gate):** alignment accepted with drift 0 ppm (one
+  clock), delivered audio identical to the reference except a few
+  milliseconds at the end of playback, and a ledger close to Stage 4's. It
+  will not be bit-identical: the capture's window grid falls at an arbitrary
+  phase of the stream (offset mod 640 samples), unlike Stage 4's file reader.
+
+### The operator session: four attempts, none accepted
+
+All four ran `live_eval.py --mode run` for 780 s at commit `95ed602`
+(`live_eval.py` `34eadc35…`, `ea_capture` `4efda832…`) on the A72 cluster,
+and all four were clean captures: 39,000 frames each, 0 samples lost, 0
+events. They are archived board-side as
+`results_board_kws_stage4b_playback_attempt{1..4}_*` and analyzed here with
+the registered rule (`live_eval.py --mode analyze --playback <dir>`).
+
+| Attempt (UTC start) | Channel | Capture level: median / max (frames < −60 dBFS) | Alignment probe scores (rule: both ≥ 0.3) | Outcome |
+|---|---|---|---|---|
+| 1 `_micoff` (00:37) | onboard mic, loudspeaker at ~30 cm | −71.4 / −68.0 dBFS (39,000 / 39,000) | 0.039 / 0.039 | **rejected**; 0 decisions. The run record shows `Main Mic` **off** and `Headset Mic` on at capture start. |
+| 2 `_reverted` (01:09) | same, mixer fixed by hand | −71.3 / −68.0 dBFS (39,000 / 39,000) | 0.035 / 0.039 | **rejected**; 0 decisions. WirePlumber rewrote the mixer during the run. |
+| 3 `_acoustic` (01:24) | same, user audio daemons stopped, mixer guard every 10 s | −58.7 / **−24.2 dBFS** (240 / 39,000), peak 5494 LSB | 0.104 / 0.032 | **rejected**; 0 decisions, highest smoothed score 0.289 |
+| 4 `_respeaker_wired` (01:52) | board headphone out wired to the reSpeaker XVF3800 line input, captured from its USB channel 0 (`respeaker_mono`) | −51.7 / −3.4 dBFS (10,184 / 39,000), clipped | 0.144 / 0.037 | **rejected**. Descriptive only: 41 decisions, 3/200 hits |
+
+- **No attempt yields a comparison.** The registered rule declared each one
+  failed; no threshold was adjusted.
+- **Attempt 3 is the only evidence that the onboard microphone is
+  acoustically live.** A MacBook speaker at about 30 cm reached −24.2 dBFS
+  with `Main Mic` on, `Headset Mic` off, both PGAs at step 8, and the
+  differential mux on Line 1 (Line 2 measured ~25 dB lower in the operator's
+  checks, so the microphone is not on Line 2). That is the
+  `playback-acoustic` case of the board script. The alignment still failed:
+  speech at that level does not reach a correlation of 0.3 against the
+  reference.
+- **L_ad** stayed as in the registered runs: median 3.86–4.21 ms in all four.
+- The capture clock fitted +35.6 to +37.5 ppm against `CLOCK_MONOTONIC` in
+  every attempt. That includes attempt 4, on the USB device's clock;
+  descriptive, not investigated.
+
+### Findings from the session
+
+**1. The board boots routed to the headset jack.**
+- At boot, card 1 has `Main Mic Switch` off and `Headset Mic Switch` on.
+  The headset jack is unplugged.
+- The registered script set only `Main Mic` on. The registered soak and
+  ambient runs therefore recorded `Main Mic` on **and** `Headset Mic` on.
+- Attempts 1–4 recorded `Main Mic` **off** at capture start, although the
+  script sets it on just before. That is consistent with finding 2; it was
+  not separately demonstrated.
+- Whether `Headset Mic` on is what kept the registered ambient hour at the
+  noise floor is **not separated**: attempt 3 changed `Headset Mic`, both
+  PGAs, and the sound source at once.
+- The board script now sets `Headset Mic Switch` off in every case.
+
+**2. WirePlumber rewrites the mixer.**
+- The user-session daemons (`pipewire`, `pipewire-pulse`, `wireplumber`,
+  plus the `pipewire.socket` and `pipewire-pulse.socket` units) restored
+  their own mixer state during attempt 2, and every frame was silent.
+- They can be stopped without sudo (`systemctl --user stop`).
+- A second pair, owned by the greeter (user `Debian-gdm`: `pipewire`,
+  `wireplumber`, `pipewire-pulse`), cannot be stopped without sudo.
+- The board script now:
+  - stops the user units before a capture and restarts on exit the ones
+    that were active;
+  - runs a guard that re-reads the case's controls every 10 s and
+    re-asserts any that changed, logging each change to
+    `mixer_guard.log` in the results directory;
+  - saves `amixer -c 1 contents` and `amixer -c 2 contents` before and after
+    the run.
+
+**3. The reSpeaker XVF3800 is a voice sensor, not a transparent capture
+channel.**
+- USB card 2: fixed 16 kHz, 2 channels, S16_LE.
+- Its hardware mute button was engaged at first. Muted, it streams digital
+  zero (−90 dBFS) whatever the host controls say. The operator unmuted it.
+- **Both USB channels are DSP-processed outputs.** Measured here
+  (`loopback-bringup`), with the board's playback verified at 1×
+  (`es8388_lb_play`, 2-channel; aplay wall time matching the slice) and the
+  loopback off:
+
+  | Slice | Whole-slice correlation (ch0 / ch1) | 0.1 s window correlation at that lag: median (ch0 / ch1) | Identical samples |
+  |---|---|---|---|
+  | speech, 30 s | 0.068 / 0.068 | 0.010 / 0.010 | ≤ 0.3% |
+  | speech, 450 s | 0.024 / 0.025 | 0.005 / 0.006 | ≤ 0.13% |
+  | pink noise, 92.3 s (2 s) | 0.040 / 0.043 | 0.038 / 0.039 | ~0 |
+  | white noise, 85.35 s (1.35 s) | 0.166 / 0.138 | 0.174 / 0.149 | 0 |
+
+  - A faithful channel scores 1.000 on both measures (below).
+  - An earlier bring-up run (v2, same probes) gave window medians up to 0.30
+    (white noise) and 0.20 (speech, 450 s). The processing adapts; no probe
+    came near 0.9.
+  - The envelope time-scale estimate is not stable on this path: 1.13–2.0
+    across probes and runs, at match scores 0.32–0.66. So **no time-scale
+    claim is made for it**.
+  - The non-transparency also held, ad hoc (not in the bring-up case),
+    with the board's DAC at 44.1 and 48 kHz: whole-slice correlations
+    0.027–0.043.
+- **Not isolated:** how much of this the ES8388 DAC and analog line
+  contribute, versus the XVF3800's processing. There is no silent
+  independent reference for the analog path.
+- **Correction to the session's working figures.** The operator's probe
+  correlations (pink 0.056, speech ~0.2) came from probes whose playback
+  command was not recorded. Mono playback on `hw:1,0` runs 2× fast (below),
+  so those figures may include a time-scale error. The conclusion stands on
+  the measurements above.
+  - Attempt 4's own playback was not 2× fast: its capture is active from
+    21 s to the end, at least 746 s above −30 dBFS.
+  - That span is longer than the 663.7 s stream. It is not explained.
+- **Consequence:** the XVF3800 output cannot pass a waveform-alignment test
+  by construction. It is treated as its own channel (a voice sensor) in any
+  later stage.
+
+**4. The SAI1 digital loopback: bit-faithful only at 2 channels on both
+sides, and its switch latches.** The bring-up
+(`scripts/kws_stage4b_board.sh loopback-bringup`, commit `72df71f`,
+`results_board_kws_stage4b_loopback_bringup`) runs 5 s probes of the
+evaluation stream (`scripts/loopback_probe.py`). Each plays a slice plus
+0.25 s of digital silence while recording, then checks the capture three
+ways: the envelope time scale, the 0.1 s window correlation at the slice's
+lag, and bit identity. All 19 probes ran without an xrun.
+
+| Probe (capture / playback channels on `hw:1,0`) | Mixer beyond the frozen state | aplay wall time for 5.25 s | Result |
+|---|---|---|---|
+| 1 / 1 | — | **2.71 s** | warped: envelope scale 2.00 (match 0.996), window median 0.000 |
+| 1 / 2 | — | 5.35 s | warped: scale 1.73 (0.80), window median 0.016 |
+| 2 / 1 | — | **2.74 s** | warped: window median 0.000 |
+| **2 / 2** | — | 5.36 s | **bit-identical**: every window 1.000, 100% of samples |
+| 1 / 2 | `Receive Mono Switch` Enable | 5.35 s | as 1 / 2 without it |
+| 1 / 1 | both mono switches Enable | 2.73 s | as 1 / 1 without them |
+| 2 / 1 | `Transmit Mono Switch` Enable | 2.72 s | digital zero (v2: warped, as 2 / 1) |
+| 2 / 2 | `Loopback Src Select` From SDO1 | 5.34 s | digital zero: SDO1 is not driven |
+| 2 / 2 | `Loopback I2S LR Switch` Enable (`L:MIC R:LP`) | 5.34 s | bit-identical on **both** slots: no split observed |
+| 2 / 2 | `Loopback Switch` Disable, written idle | 5.36 s | **still bit-identical:** the write was lost |
+| 2 / 2 | `Loopback Switch` Disable, written during a capture | 5.35 s | the ADC again (peak 17 LSB), window median 0.065 |
+| **frozen views, 1 / 1** (`es8388_lb_capture` / `es8388_lb_play`) at 30, 200, 450, 640 s | — | 5.34–5.37 s | **bit-identical** at all four positions: every window 1.000, envelope scale 1.000 ± 0.001 |
+
+- **The time compression is a channel-count artifact.**
+  - Mono playback is consumed two samples per frame. aplay finishes a 5.25 s
+    file in 2.7 s, and the capture is the stream at 2×.
+  - A mono capture beside a stereo playback is warped.
+  - The SAI mono switches change neither.
+  - The operator's ~1.5× envelope estimates fall in the range of these
+    configurations (1.5–2.0); which configuration they used was not
+    recorded.
+  - With 2 channels on both sides, the capture is the played samples, bit for
+    bit. So the faithful configuration runs at 16 kHz, and 48 kHz was not
+    needed (not tested).
+- **The last ~4.5 ms of a playback never arrive.** Without the pad, every
+  slice lost its final 72 samples at the stop. Hence the 0.25 s pad.
+- **The latch, from the level checks:**
+
+  | Check | ADC capture, mono `hw:1,0`, RMS / peak / non-zero fraction |
+  |---|---|
+  | start (loopback disabled during a capture) | 4.05 LSB / 13 / 94% |
+  | `Enable` written idle | 0 / 0 / 0%: the idle serializer |
+  | `Disable` written idle | 0 / 0 / 0%: **still the loopback** |
+  | `Disable` written during a capture | 4.24 LSB / 13 / 94% |
+  | script exit | 4.20 LSB / 12 / 94% |
+
+  - The operator enabled the loopback at about 02:10 UTC and restored
+    Disable afterwards. If that write landed while the SAI was idle, it was
+    lost too. **Not verified:** this session's first capture came after its
+    own Enable. No registered run falls after 02:10 UTC.
+  - The control reads Disable throughout, so a mixer snapshot cannot show
+    the latch. Only a capture can.
+  - Every microphone case of the board script now disables the loopback
+    during a capture and requires non-zero ADC samples first.
+
+### Outcome: the registered playback test case through the wired digital loopback
+
+`scripts/kws_stage4b_board.sh playback-loopback` (`3d204631…`) ran detached
+on the exclusive board at commit `72df71f`, pushed before the run. The
+channel definition above had been pushed before any registered loopback run
+(`af64e27`), and the two later commits only harden the procedure (latch and
+xrun handling). Every registered rule is unchanged.
+
+- **An earlier invocation (02:56 UTC) did not run.** Its pre-flight probe
+  was not faithful, so the script refused to start the capture. The probe
+  was bit-identical for 3.2 s, then `arecord` reported an overrun (≥ 120 ms;
+  its default 0.5 s buffer, with the WAV written in the reading thread). The
+  channel was not at fault. The probe now captures with a 2 s buffer and
+  fails with its reason on any xrun. That directory is archived as
+  `results_board_kws_stage4b_playback_preflight_failed_overrun`.
+- **The run** (03:06:27–03:19:27 UTC; load average 0.58 → 0.27):
+  - the user audio units were already stopped; the greeter's pair kept
+    running, and the mixer guard saw no change in 79 checks (13 min);
+  - the pre-flight probe was faithful (bit-identical);
+  - `aplay` played the evaluation stream from 03:06:32.84 to 03:17:36.69,
+    with no underrun;
+  - on exit, the loopback was disabled during a capture, and the ADC
+    delivered again (4.43 LSB RMS, 95% non-zero samples).
+- **Identity:**
+  - `git_commit` `72df71f` (`git_dirty` true: the same untracked board files
+    as before);
+  - `live_eval.py` `3cf8f1e0…`, whose run path is unchanged from `95ed602`;
+  - `ea_capture` `4efda832…`, model `d8f1bd2e…2249`, parameters
+    `2c277491…edac`;
+  - `/usr/lib/librknnrt.so` 2.3.2 `d31fc19c…38e8`;
+  - evaluator and capture child on cpus 4–7;
+  - delivered audio `96f0ba8c…d6d7`, board-side and local only.
+- **Capture configuration:** `es8388_lb_capture` negotiated 16000 Hz, 1
+  channel, S16_LE, period 320, buffer 3200, tstamp MONOTONIC, no resampling.
+- **Analysis:** `make kws-stage4b-analyze`, `results_kws_stage4b_analysis.json`
+  `f85b5b52…`.
+
+| Registered rule | Outcome |
+|---|---|
+| Integrity (rule 1) | **passed:** 39,000 frames, capture clock 0 → 12,480,000, 0 samples lost, 0 events, every frame anchored |
+| Alignment (both probes ≥ 0.3, drift within ±1000 ppm) | **accepted:** probe scores 1.000 / 0.937, drift **0 ppm** (ratio exactly 1). The reference starts at capture sample 91,229 (5.70 s). |
+| Misses vs Stage 4 (exact McNemar, 200 paired events) | **36/200 = 18.0%** (Wilson [13.3, 23.9]%) vs Stage 4's 42/200. Discordant 1 vs 7, **p = 0.070**: not different at 0.05. |
+| False activations vs Stage 4 (exact conditional binomial) | **12** in the stream (65/h, Poisson [34, 114]/h): 6 wrong-class, 6 on unknown words, none on silence, noise, or room. Stage 4 had 17. **p = 0.46**. |
+| Latency on events both hit (157) | playback − Stage 4: median **+18.19 ms**, range −0.622 to +0.658 s, none identical. Playback onset → decision: median 0.807 s, p95 1.201 s (Stage 4: 0.769 / 1.196 s). |
+| L_ad (rule 5), all 19,476 windows | median **3.86 ms**, p95 13.03, p99 14.36, max 104.8 ms; 4 windows over one hop. Windows that fired (176): median 3.88 ms, max 14.4 ms. |
+| Online = offline (rule 6) | **held:** every state and every decision; float64 scores within 2.2e-16 |
+
+**What the loopback adds.**
+- **The delivered audio is the reference.** All 10,619,186 captured samples
+  at the aligned offset are identical to `eval_stream.wav`, including the
+  last one. So everything that differs from Stage 4 comes from the live path
+  and its window grid, not from the signal.
+  - The end-probe score of 0.937 is not a mismatch. It is exactly the bound
+    set by the reference tail's DC offset, because the probe normalization
+    removes only the reference's mean: √(1 − n·mean²/Σr²) = 0.9365.
+  - The 72-sample stop loss of the unpadded probes did not recur here. Not
+    explained.
+- **The decisions differ because the window grid moved, not the samples.**
+  - The stream started at capture sample 91,229 ≡ 349 (mod 640). A window
+    ending at capture sample 640·m therefore ends at stream sample
+    640·m − 91,229 ≡ 291 (mod 640): 291 samples (18.19 ms) after a Stage 4
+    window end. It sees different samples, so the logits differ.
+  - All 157 both-hit differences are exactly 291 + 640·k samples:
+    - k = 0 (+18.19 ms): 60;
+    - k = −1 (−21.81 ms): 51;
+    - so 111 of 157 decide at the nearest grid window on either side;
+    - the other 46 move by more than one window, up to ±16 hops.
+  - Misses moved 7 to 1 in the playback's favor, and false activations 17 to
+    12. **Neither difference is significant**, and the registered tests are
+    two-sided. The effect of grid phase on the ledger is the size of
+    Stage 4's own sampling uncertainty.
+  - Stage 4's ledger is one draw at grid phase 0. This run is one draw at
+    phase 291. Only additional phases could separate a phase effect from
+    chance (not run).
+- **Capture path.** One clock domain:
+  - The capture clock fits **+37.39 ppm** against `CLOCK_MONOTONIC` (driver
+    pairs, residual std 29 µs), the same SAI clock as the microphone runs
+    (+37.4 / +36.7 ppm). Playback and capture share it, hence drift 0.
+  - **Block cadence is not the microphone's.** Behind the 2-channel `route`
+    view, some periods arrive two blocks at a time:
+    - 6,424 frames had ALSA backlog (max 328 samples);
+    - the block interval has p95 39.9 ms and min 0.04 ms (median 20.0 ms).
+    - The `t_acquire` clock fit (+31.2 ppm) is biased by it; the driver-pair
+      fit is not.
+    - L_ad is unaffected by definition: it starts when the capture process
+      holds the block.
+  - Driver → user, zero-backlog blocks: median 118 µs, max 463 µs.
+    edge-audio queue depth max 1 frame.
+- **L_ad and the over-hop episodes** match the registered runs:
+  - window 6106: an inference call of 102.2 ms;
+  - window 7986: an evaluator read stall of 98.5 ms (post hoc
+    classification).
+  - Stage medians at 2208 MHz are as in the ambient run: MFCC 1532 µs,
+    inference call 1373 µs, total 3598 µs.
+  - The 2,859 undefined windows (digital silence before and after the
+    stream, no inference) run mostly at 408 MHz. They pull that frequency's
+    L_ad median down to 2.2 ms, so the per-frequency split is not comparable
+    with the ambient run's.
+- **Prediction vs outcome:**
+  - alignment accepted at 0 ppm: **held**;
+  - delivered audio identical except a few ms at the end: **held, and more:
+    no sample differed**;
+  - ledger close to Stage 4 but not bit-identical: **held**.
+
+### What the addendum does not show
+
+- **Acoustic behavior.** The loopback has no microphone, codec, air, or
+  loudspeaker. Its result is the live path's difference from Stage 4 on a
+  played-back reference **in one clock domain with bit-exact delivery**; it
+  is not an acoustic difference. The acoustic comparison stays
+  **attempted and limited**:
+  - four attempts, none accepted;
+  - the microphone heard a loudspeaker once (attempt 3, −24 dBFS), with no
+    accepted alignment.
+- **The cause of the SAI behaviors:**
+  - the 1-channel warping, the lost idle Disable, the unobserved L/R split,
+    and the unexplained probe tail loss are reported as observed;
+  - the driver was not read and no register was inspected (no root).
+- **The XVF3800's processing, separated from the ES8388 DAC and analog
+  line.**
+- **48 kHz or S24_LE loopback:** not tested; not needed at 16 kHz.
+- **A phase-controlled comparison:** one grid phase (291 samples) only.
 - **Energy:** NOT measured at any of the three boundaries.
