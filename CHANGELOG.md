@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-10-22
+
+The keyword-spotting vertical slice, Stages 0–4b: from a pinned MLPerf Tiny
+DS-CNN through corpus accuracy, on-board feature extraction, a streaming
+detector, and live microphone acquisition with a bit-faithful silent
+reference channel.
+
 ### Added
 - Wake-word direction (#3) scoped in `docs/design-wake-word-slice.md`: the
   first vertical slice, a correctness contract, out-of-scope issue stubs
@@ -439,7 +446,8 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.2.0...v0.3.0
