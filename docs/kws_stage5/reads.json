@@ -1,0 +1,92 @@
+{
+  "instrument": "DROK USB tester inline at the board's USB-C DC input (boundary 3); operator-cycled display fields V, A, P (W), C (cumulative Ah, 'X.XXX', 1 mAh last digit); no Wh field found (pre-registration Addendum 1)",
+  "direct_measurand": "delta of the C register (Ah) between board-logged marks; energy derived as deltaAh x mean spot V per Addendum 1",
+  "accumulator_resolution_mah": 1,
+  "read_slop_s_per_boundary_read": 10,
+  "register_identification": {
+    "timed_calibration": {
+      "read_1": {"display_ah": 9.259, "board_mark": {"label": "cal_read_1", "utc": "2026-10-22T19:42:35.937Z", "monotonic_s": 55949.156357523}},
+      "read_2": {"display_ah": 9.411, "board_mark": {"label": "cal_read_2", "utc": "2026-10-22T19:57:29.637Z", "monotonic_s": 56842.856831504}},
+      "delta_mah": 152,
+      "interval_s": 893.7,
+      "implied_a": 0.612,
+      "concurrent_spot_a": 0.61
+    },
+    "all_prior_reads_consistent_with_c_register": [
+      {"reported": "633", "interpreted_ah": 8.633, "utc": "2026-10-22T18:40:20.667Z"},
+      {"reported": "816", "interpreted_ah": 8.816, "utc": "2026-10-22T18:57:43.340Z"},
+      {"reported": "249 (1249?)", "interpreted_ah": 9.249, "utc": "~2026-10-22T19:15Z, unmarked"}
+    ],
+    "power_field_spot_w": 3.01
+  },
+  "void_attempts": {
+    "e1_attempt_1": {
+      "reason": "boundary reads were trailing digits of the Ah register, misidentified as a Wh counter; voided by Addendum 1 before any window was used",
+      "start": {"display_ah": 8.633, "spot_v": 4.98, "spot_a": 0.59, "board_mark": {"label": "e1_start", "utc": "2026-10-22T18:40:20.667Z", "monotonic_s": 52213.88672517}},
+      "mid": {"spot_v": 4.98, "spot_a": 0.61, "board_mark": {"label": "e1_mid", "utc": "2026-10-22T18:55:40.556Z", "monotonic_s": 53133.776159531}},
+      "premature_end_read": {"display_ah": 8.816, "board_mark": {"label": "e1_end", "utc": "2026-10-22T18:57:43.340Z", "monotonic_s": 53256.55991537}},
+      "nominal_window_end": {"board_mark": {"label": "e1_end_window", "utc": "2026-10-22T19:10:48.034Z", "monotonic_s": 54041.253464536}}
+    }
+  },
+  "runs": {
+    "e1": {
+      "condition": "idle baseline, user audio daemons active (boot default), no pipeline",
+      "start": {
+        "display_ah": 9.483,
+        "spot_v": 4.98,
+        "spot_a": 0.6,
+        "board_mark": {"label": "e1b_start", "utc": "2026-10-22T20:03:50.097Z", "monotonic_s": 57223.316568207}
+      },
+      "mid": {
+        "spot_v": 4.97,
+        "spot_a": 0.61,
+        "board_mark": {"label": "e1b_mid", "utc": "2026-10-22T20:19:00.909Z", "monotonic_s": 58134.129251019}
+      },
+      "end": {
+        "display_ah": 9.816,
+        "spot_v": 4.98,
+        "spot_a": 0.6,
+        "board_mark": {"label": "e1b_end", "utc": "2026-10-22T20:37:13.434Z", "monotonic_s": 59226.654258831}
+      }
+    },
+    "e2": {
+      "condition": "continuous listening: Stage 4b-equivalent live pipeline (rknn logits model, ALSA ES8388, A72-pinned, registered mixer + guard, user audio units stopped under keeper session), quiet room; detections incidental",
+      "start": {
+        "display_ah": 9.868,
+        "spot_v": 4.86,
+        "spot_a": 0.71,
+        "spot_note": "V/A read ~2 min after the start mark (operator follow-up); C register at the mark",
+        "board_mark": {"label": "e2_start", "utc": "2026-10-22T20:42:19.413Z", "monotonic_s": 59532.633116154}
+      },
+      "mid": {
+        "spot_v": 4.87,
+        "spot_a": 0.75,
+        "board_mark": {"label": "e2_mid", "utc": "2026-10-22T20:57:35.706Z", "monotonic_s": 60448.926136157}
+      },
+      "end": {
+        "display_ah": 10.254,
+        "spot_v": 4.82,
+        "spot_a": 0.71,
+        "board_mark": {"label": "e2_end", "utc": "2026-10-22T21:16:40.651Z", "monotonic_s": 61593.870997144},
+        "pipeline_alive_at_end_mark": true,
+        "frames_at_end_mark": 104425
+      }
+    },
+    "e3": {
+      "condition": "idle, user audio units stopped (keeper session holds the user manager); greeter (Debian-gdm) PipeWire pair running and unstoppable without sudo, as in E1/E2",
+      "start": {
+        "display_ah": 10.265,
+        "spot_v": 4.86,
+        "spot_a": 0.61,
+        "board_mark": {"label": "e3_start", "utc": "2026-10-22T21:17:41.776Z", "monotonic_s": 61654.996179611}
+      },
+      "mid_missed": "mid-run V/A spot read not reported by the operator (mark e3_mid logged at 21:32:51.919Z); E3 voltage average uses the start and end spots only — protocol deviation, recorded",
+      "end": {
+        "display_ah": 10.582,
+        "spot_v": 4.876,
+        "spot_a": 0.61,
+        "board_mark": {"label": "e3_end", "utc": "2026-10-22T21:48:55.295Z", "monotonic_s": 63528.514861034}
+      }
+    }
+  }
+}
