@@ -54,12 +54,14 @@ def run_quantities(name, run):
         'derived_energy_u_wh': round(energy_wh * rel_u, 4),
         'derived_avg_power_w': round(p_avg_w, 4),
         'derived_avg_power_u_w': round(p_avg_w * rel_u, 4),
+        # full precision, for increments (never subtract rounded values)
+        '_p_w': p_avg_w, '_u_w': p_avg_w * rel_u,
     }
 
 
 def increment(a, b):
-    diff = a['derived_avg_power_w'] - b['derived_avg_power_w']
-    u = a['derived_avg_power_u_w'] + b['derived_avg_power_u_w']
+    diff = a['_p_w'] - b['_p_w']
+    u = a['_u_w'] + b['_u_w']
     return {'diff_w': round(diff, 4), 'u_w': round(u, 4),
             'resolved': abs(diff) > u}
 

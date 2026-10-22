@@ -15,13 +15,13 @@ DERIVED per Addendum 1):**
 | E1 idle (boot default) | 2.978 ± 0.048 W | derived average power |
 | E2 continuous listening | 3.270 ± 0.064 W | derived average power |
 | E3 idle, user audio units stopped | 2.965 ± 0.052 W | derived average power |
-| Pipeline increment E2 − E3 | **+0.305 ± 0.116 W** | derived; resolved |
+| Pipeline increment E2 − E3 | **+0.304 ± 0.116 W** | derived; resolved |
 | Daemon increment E3 − E1 | −0.013 ± 0.100 W | **not resolved** |
 | Energy per hour of continuous listening | 3.27 ± 0.06 Wh/h | derived (E2 scaled) |
 | Energy per 40 ms inference window | 130.8 ± 2.6 mJ | derived from average power, **not** a per-inference measurement |
 
 Predictions: **P1 PASS** (E1 spot powers 2.99/3.03/2.99 W and derived
-2.98 W, all inside 2.5–3.5 W), **P2 PASS** (E2 − E3 = 0.305 W ≥ 0.1 W,
+2.98 W, all inside 2.5–3.5 W), **P2 PASS** (E2 − E3 = 0.304 W ≥ 0.1 W,
 resolved above the error budget), **P3 PASS** (E2 spot rail 4.86/4.87/4.82 V,
 all ≥ 4.75 V).
 
@@ -102,7 +102,7 @@ spot-V range + 0.01 V):
 
 Increments (uncertainties added worst-case):
 
-- **E2 − E3 (the pipeline, decisive): +0.305 ± 0.116 W — resolved.**
+- **E2 − E3 (the pipeline, decisive): +0.304 ± 0.116 W — resolved.**
   Continuous listening costs ~10% of whole-device idle power, or
   ~0.31 Wh per hour of listening beyond daemons-stopped idle.
 - E3 − E1 (the audio-daemon difference): −0.013 ± 0.100 W — **not
