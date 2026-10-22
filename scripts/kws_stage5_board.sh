@@ -29,7 +29,11 @@ MODEL=artifacts/kws_logits_rk3576.rknn
 STATE=results_board_kws_stage5
 E2OUT=results_board_kws_stage5_e2
 E2_SECONDS=2100
-CARD=1
+# Card numbers are enumeration-order and differ per boot (the reSpeaker USB
+# array can grab card 0), so resolve them by name.
+CARD=$(sed -n 's/^ *\([0-9]\{1,\}\) \[rockchipes8388.*/\1/p' /proc/asound/cards)
+[ -n "$CARD" ] || { echo "FAIL: ES8388 card not found" >&2; exit 1; }
+RESPEAKER=$(sed -n 's/^ *\([0-9]\{1,\}\) \[Array.*/\1/p' /proc/asound/cards)
 GUARD_PERIOD=10
 AUDIO_UNITS="pipewire.socket pipewire-pulse.socket pipewire.service pipewire-pulse.service wireplumber.service"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1   # single-threaded front end, as Stages 3-4b
@@ -60,20 +64,21 @@ mixer_apply() {   # $1: spec; refuses a control that does not take its value
 }
 
 snapshot() {      # $1: dir, $2: tag
-  for c in 1 2; do amixer -c "$c" contents > "$1/mixer_card${c}_$2.txt" 2>&1 || true; done
+  for c in $CARD $RESPEAKER; do amixer -c "$c" contents > "$1/mixer_card${c}_$2.txt" 2>&1 || true; done
   { date -u +%FT%TZ; systemctl --user list-units --all --no-pager $AUDIO_UNITS 2>&1 || true
     echo '# remaining audio daemons (user pid comm)'
     ps -eo user:20,pid,comm | grep -E '[p]ipewire|[w]ireplumber' || true; } > "$1/audio_daemons_$2.txt"
 }
 
 loopback_disable() {  # $1: level-check JSON; Disable only takes effect while the SAI runs
-  arecord -q -D hw:1,0 -f S16_LE -r 16000 -c 2 -d 2 /dev/null < /dev/null &
+  arecord -q -D "hw:$CARD,0" -f S16_LE -r 16000 -c 2 -d 2 /dev/null < /dev/null &
   rec=$!
   sleep 0.5
   amixer -q -c "$CARD" cset "name=SAI1 SDI0 Loopback Switch" 1
   amixer -q -c "$CARD" cset "name=SAI1 SDI0 Loopback Switch" 0
   wait "$rec"
-  $PY scripts/loopback_probe.py --mode level --label adc_check --seconds 1 --require-signal --out "$1"
+  $PY scripts/loopback_probe.py --mode level --label adc_check --seconds 1 --require-signal \
+    --capture-device "hw:$CARD,0" --mixer-cards "$CARD" --out "$1"
 }
 
 no_pipeline() { pgrep -f "[l]ive_eval.py" > /dev/null && fail "live_eval.py is running" || true; }
@@ -128,6 +133,7 @@ EOF
     echo "IDLE_OK $2"
     ;;
   audio-stop)
+    [ ! -s "$STATE/stopped_units.txt" ] || fail "stopped_units.txt already records units; run audio-restore first"
     : > "$STATE/stopped_units.txt"
     for u in $AUDIO_UNITS; do
       systemctl --user is-active -q "$u" && echo "$u" >> "$STATE/stopped_units.txt" || true
@@ -154,7 +160,7 @@ EOF
     nohup "$0" guard > /dev/null 2>&1 &
     echo $! > "$STATE/guard.pid"
     nohup $PY scripts/live_eval.py --cpus 4-7 --mode run --backend rknn --model "$MODEL" \
-      --source alsa --device hw:1,0 --seconds $E2_SECONDS --save-pcm --out "$E2OUT" \
+      --source alsa --device "hw:$CARD,0" --mixer-card "$CARD" --seconds $E2_SECONDS --save-pcm --out "$E2OUT" \
       > "$STATE/live_eval_e2.log" 2>&1 < /dev/null &
     echo $! > "$STATE/live_eval_e2.pid"
     n=0
