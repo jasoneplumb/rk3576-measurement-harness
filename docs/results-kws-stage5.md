@@ -20,7 +20,7 @@ DERIVED per Addendum 1):**
 | Energy per hour of continuous listening | 3.27 ± 0.06 Wh/h | derived (E2 scaled) |
 | Energy per 40 ms inference window | 130.8 ± 2.6 mJ | derived from average power, **not** a per-inference measurement |
 
-Predictions: **P1 PASS** (E1 spot powers 2.94/3.03/2.99 W and derived
+Predictions: **P1 PASS** (E1 spot powers 2.99/3.03/2.99 W and derived
 2.98 W, all inside 2.5–3.5 W), **P2 PASS** (E2 − E3 = 0.305 W ≥ 0.1 W,
 resolved above the error budget), **P3 PASS** (E2 spot rail 4.86/4.87/4.82 V,
 all ≥ 4.75 V).
