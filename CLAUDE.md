@@ -38,4 +38,3 @@ coverage and uncertainty — **not** performance optimization.
 - `make validate` before every commit (static checks; no heavy deps needed).
 - Real gates require real execution: G2–G4 claims must come from container runs,
   not syntax checks.
-- CI, tags, and releases are deferred until the repository OAUTH key is populated.
