@@ -6,6 +6,45 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-10-22
+
+The KWS vertical slice gains its first measured energy figures: whole-device
+energy at boundary 3 (the board's DC input), pre-registered, operator-read,
+and reported with an explicit error budget. Boundaries 1–2 stay NOT measured.
+
+### Added
+- KWS Stage 5 (#3, #33): three ~30-minute energy windows at the board's DC
+  input via an inline DROK USB tester read by eye at board-logged marks
+  (UTC + `CLOCK_MONOTONIC` + CPU/NPU/DDR frequency snapshots).
+  - Pre-registration committed before any run; Addendum 1 committed before
+    any measured window after a timed calibration showed the meter exposes
+    only a 1 mAh charge accumulator, no Wh register: the direct measurand is
+    ΔAh, energy is DERIVED (ΔAh × mean spot V) with the voltage term added
+    to the ±10 s/read + quantization budget.
+  - Results (`docs/results-kws-stage5.md`): idle 2.978 ± 0.048 W; continuous
+    listening 3.270 ± 0.064 W = 3.27 ± 0.06 Wh per hour, 130.8 ± 2.6 mJ per
+    40 ms window (derived from average power, not per-inference); pipeline
+    increment E2−E3 = +0.304 ± 0.116 W, resolved; audio-daemon increment
+    E3−E1 not resolved. Pre-registered predictions P1–P3 all passed.
+  - `scripts/kws_stage5_board.sh`: short-lived board helpers (energy-window
+    marks, E1/E3 state checks, user-audio-unit stop/restore, detached
+    Stage 4b-equivalent pipeline with mixer guard), resolving sound cards by
+    name — card indices proved enumeration-order per boot.
+  - `scripts/kws_stage5_analyze.py`: stdlib-only analysis implementing the
+    pre-registered decision rules; operator reads + marks committed as the
+    measurement record in `docs/kws_stage5/reads.json`.
+  - Findings: with no login session the board idles at the greeter, so each
+    ssh spawns a fresh `systemd --user` manager (stopped audio units do not
+    stay stopped across sessions; E2/E3 held a keeper session); all three E2
+    instantaneous spot currents exceed the window average.
+
+### Documentation
+- CLAUDE.md: removed the stale release-deferral note (#34, #35).
+- README.md: brought up to the current repository state — board bring-up
+  reflected as completed (gates B1–B3), documentation links for the board
+  baseline and KWS Stages 1–5, missing make targets documented, obsolete
+  "Review limitation" and v0.1-specific phrasing removed (#34, #36).
+
 ## [0.6.0] - 2026-10-22
 
 The keyword-spotting vertical slice, Stages 0–4b: from a pinned MLPerf Tiny
@@ -446,7 +485,8 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.3.0...v0.4.0
