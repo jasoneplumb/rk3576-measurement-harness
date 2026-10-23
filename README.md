@@ -5,25 +5,33 @@
 ![container](https://img.shields.io/badge/container-ubuntu%2022.04%20amd64-lightgrey)
 ![python](https://img.shields.io/badge/python-3.10-blue)
 
-Focus: deterministic tiny CNN, synchronous per-call latency and a fully labeled measurement-coverage report. **Not** a hardware performance claim.
+Focus: a fully labeled measurement-coverage report with explicit uncertainty, and synchronous per-call latency. **Not** a hardware performance claim. Scope covered so far: a deterministic tiny CNN baseline, NPU multi-context and process-level concurrency characterization, and the keyword-spotting (KWS) streaming vertical slice (Stages 0–5: model → corpus accuracy → on-board MFCC → streaming → live microphone → whole-device energy at boundary 3).
 
 Changes per release: [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
 ```bash
-make all          # validate + build + model + bench + bench-repeat (gates G1-G4)
+make all          # validate + build + model + oracle + test + bench + bench-repeat + verify (gates G1-G4)
 ```
 
 Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [host baseline results](docs/results-host-baseline.md) ·
 [board-arrival checklist](docs/board-checklist.md) ·
+[board baseline (B1–B3)](docs/results-board-baseline.md) ·
+[RKNN conversion](docs/results-rknn-conversion.md) ·
 [multicontext: tiny CNN](docs/results-multicontext.md) ·
 [multicontext: ResNet50](docs/results-multicontext-resnet50.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
 [KWS slice design](docs/design-wake-word-slice.md) ·
 [KWS baseline](docs/results-kws-baseline.md) ·
+[KWS Stage 1 logits contract](docs/results-kws-stage1.md) ·
+[KWS Stage 2 corpus accuracy](docs/results-kws-stage2.md) ·
+[KWS Stage 3 on-board MFCC](docs/results-kws-stage3.md) ·
+[KWS Stage 4 streaming](docs/results-kws-stage4.md) ·
 [KWS Stage 4b live capture](docs/results-kws-stage4b.md) ·
+[KWS Stage 5 pre-registration](docs/preregistration-kws-stage5.md) ·
+[KWS Stage 5 energy](docs/results-kws-stage5.md) ·
 project conventions and acceptance gates in [CLAUDE.md](CLAUDE.md).
 
 ## Host Phase A: run on x86_64 Linux with Docker or Podman
@@ -33,6 +41,12 @@ make build                 # docker build --platform linux/amd64 -t rkbase:lates
 make model                 # generate ONNX model + input + reference + manifest
 make bench                 # 30 warmup + 200 iters x 3 runs -> results/
 make bench-repeat          # independent repeat -> results_repeat/
+make validate              # offline static checks (no numpy/onnx required)
+make test                  # unit tests in-container (boundaries, output validation, recompute)
+make oracle                # independent NumPy forward pass + FP16 tolerance justification
+make verify                # recompute summary stats from raw samples (stdlib-only, runs on host)
+make evidence              # verify, then package a checksummed raw-evidence bundle -> evidence/
+make clean                 # remove generated artifacts, results*, and conversion logs
 ```
 
 (The equivalent raw `docker build`/`docker run -v "$PWD":/work -w /work`
@@ -49,6 +63,8 @@ make resnet50              # pinned zoo ResNet50 -> resnet50_rk3576.rknn + input
 make kws-build             # TF + tf2onnx export image for the KWS slice (#3)
 make kws                   # pinned MLPerf Tiny DS-CNN -> kws_rk3576.rknn + input/reference/tolerance (#3)
 make kws-host              # ORT host gate for the KWS model -> results_kws_host/
+make kws-logits            # Stage 1 (after make kws): softmax-stripped DS-CNN, logits reference + tolerance, RKNN
+make kws-logits-host       # Stage 1 host gate: ORT logits vs stored reference logits -> results_kws_logits_host/
 make rknn-benchmark        # unmodified vendor rknn_benchmark v2.3.2 for the board (arm64 container, #18)
 make capture-build         # ea_capture: edge-audio submodule + ES8388 ALSA adapter for the board (arm64 container, #3 Stage 4b)
 ```
@@ -57,11 +73,44 @@ make capture-build         # ea_capture: edge-audio submodule + ES8388 ALSA adap
 SHA: clone with `--recurse-submodules` or run `git submodule update --init`.
 Nothing else in the harness needs it.
 
+### KWS corpus, pipeline, and streaming targets (issue #3, Stages 2–4b)
+
+Each stage's board runs are pulled back before its `-analyze` target;
+see the matching `docs/results-kws-stage*.md` for the procedure.
+
+```bash
+# Stage 2: fixed kws01 corpus
+make kws-corpus            # TFDS-pinned Speech Commands v2 -> kws01 features + int8 calibration set
+make kws-i8                # int8 RKNN of the logits model, train-split calibration
+make kws-corpus-host       # ORT fp32 over the corpus -> per-clip references
+make kws-corpus-contract   # simulator per-clip contract -> artifacts/kws_stage2_contract.json
+make kws-corpus-analyze    # statistics from pulled board runs -> results_kws_stage2_analysis.json
+
+# Stage 3: on-board MFCC as a timed stage
+make kws-stage3-clips      # kws01 WAVs + clip list from the test archive only
+make kws-stage3-tolerance  # subset bundle + contract F tolerance (TF fp32 vs fp64)
+make kws-stage3-contract   # contracts F/L -> artifacts/kws_stage3_contract.json
+make kws-stage3-host       # NumPy MFCC + ORT over the subset, invocation + repeat
+make kws-stage3-analyze    # contracts F and L, latency split -> results_kws_stage3_analysis.json
+
+# Stage 4: deterministic-playback streaming
+make kws-stage4-streams    # pinned development + evaluation streams
+make kws-stage4-dev        # ORT fp32 over the development stream
+make kws-stage4-tune       # detection-parameter grid -> docs/kws_stage4/frozen_parameters.json
+make kws-stage4-host       # ORT fp32 over the evaluation stream with frozen parameters, invocation + repeat
+make kws-stage4-analyze    # ledger, misses, false activations, latency -> results_kws_stage4_analysis.json
+
+# Stage 4b: live microphone acquisition
+make kws-stage4b-analyze   # integrity, clock mapping, latency, vs Stage 4 -> results_kws_stage4b_analysis.json
+```
+
 This downloads extra Rockchip/PyTorch dependencies. If conversion fails: capture complete logs and tool versions; **do not change opset, layout, or quantization and proceed silently.** RKNN conversion is a separate gate. This initial model is intentionally not quantized.
 
-## Target Phase B (after validating Radxa-provided prebuilt YOLOv5 demo)
+## Target Phase B: board bring-up (completed)
 
-Use Radxa's RK3576 Debian image initially for NPU vendor-driver compatibility. In a native ARM64 Python environment on the board:
+The board is live: a Radxa ROCK 4D (silkscreen hardware revision 1.12, advertised as 1.1) arrived 2026-10-20, and gates B1–B3 passed; see [board baseline](docs/results-board-baseline.md). The steps below are kept as the reference for reproducing that bring-up.
+
+Radxa's RK3576 Debian image was used for NPU vendor-driver compatibility. In a native ARM64 Python environment on the board:
 
 ```bash
 sudo apt-get update && sudo apt-get install -y python3-venv python3-pip python3-numpy
@@ -97,10 +146,6 @@ See https://docs.radxa.com/en/rock4/rock4d/application-dev/npu/npu-test for the 
 - Seeed reSpeaker XVF3800 USB: on Linux host, first use `lsusb`, `arecord -l`, `arecord --dump-hw-params -D hw:CARD,DEV` (replace with detected ALSA IDs). Audio acquisition can be timed as an independent experiment but **does not feed this vision CNN** without a separately specified feature-transform model.
 - P5V04A SUNNY A1503: treat as unverified Raspberry-Pi-v1-family camera. Do not plug into CSI until sensor identity, flex-cable pinout/orientation, electrical compatibility, and RK3576 device-tree driver support are confirmed. A USB UVC camera is the simple acquisition alternative.
 
-## No OpenTelemetry dependency in v0.1
+## No OpenTelemetry dependency
 
-Each sample has a 32-hex `trace_id` and 16-hex `span_id` for future OpenTelemetry mapping. IDs are not currently active spans; they identify samples and are produced outside measured intervals.
-
-## Review limitation
-
-Source files have been statically syntax-checked, but the model/runtime pipeline was not end-to-end executed in the artifact generation environment because ONNX/ONNX Runtime packages were unavailable there. The first host execution is itself acceptance gate A1/A2.
+Each sample has a 32-hex `trace_id` and 16-hex `span_id` for future OpenTelemetry mapping. IDs are not active spans and no OpenTelemetry export is performed; they identify samples and are produced outside measured intervals. Export is roadmap Stage 8 in [the KWS slice design](docs/design-wake-word-slice.md).
