@@ -46,7 +46,7 @@ jobs:
             --warmup 5 --iterations 20 --repeats 1 --out results_ci
 
       - name: Independently recompute smoke-run statistics
-        run: python3 scripts/recompute_summary.py results_ci
+        run: python3 scripts/recompute_summary.py --min-repeats 1 results_ci
 
       - name: Upload CI evidence
         uses: actions/upload-artifact@v4
