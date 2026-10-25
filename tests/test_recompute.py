@@ -25,7 +25,7 @@ class FakeBackend:
         pass
 
 
-def make_results(tmpdir, iterations=7, repeats=2):
+def make_results(tmpdir, iterations=7, repeats=3):
     x = np.zeros((1, 3, 32, 32), np.float32)
     ref = np.zeros((1, 4, 1, 1), np.float32)
     rows, reports = benchmark.run_measurement(
@@ -77,6 +77,100 @@ class TestRecompute(unittest.TestCase):
             ok, mismatches = recompute_summary.verify(d)
             self.assertFalse(ok)
             self.assertTrue(any('all_correct' in m for m in mismatches), mismatches)
+
+
+def read_rows(d):
+    return [json.loads(l) for l in (d / 'ort_samples.jsonl').read_text().splitlines()]
+
+
+def write_rows(d, rows):
+    (d / 'ort_samples.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+
+
+class TestStructuralChecks(unittest.TestCase):
+    """Defects the summary can faithfully reflect: the samples must be sound."""
+
+    def check(self, mutate, expect, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp)
+            rows = read_rows(d)
+            mutate(rows)
+            write_rows(d, rows)
+            ok, mismatches = recompute_summary.verify(d, **kw)
+            self.assertFalse(ok)
+            self.assertTrue(any(expect in m for m in mismatches), mismatches)
+
+    def test_duplicate_run_iteration(self):
+        def mutate(rows):
+            rows[3]['iteration'] = rows[2]['iteration']
+        self.check(mutate, 'run 0 iteration 2: duplicated 2x')
+
+    def test_non_contiguous_iterations(self):
+        def mutate(rows):
+            rows[-1]['iteration'] = 99
+        self.check(mutate, 'run 2: iterations not exactly 0..6 (missing [6], unexpected [99])')
+
+    def test_negative_stage_time(self):
+        def mutate(rows):
+            rows[1]['inference_us'] = -1.0
+        self.check(mutate, 'run 0 iteration 1 inference_us: negative')
+
+    def test_non_finite_stage_time(self):
+        def mutate(rows):
+            rows[1]['total_us'] = float('nan')  # json.dumps writes NaN
+        self.check(mutate, 'run 0 iteration 1 total_us: non-finite')
+
+    def test_missing_stage_key_is_reported_not_raised(self):
+        def mutate(rows):
+            del rows[1]['postprocess_us']
+        self.check(mutate, 'run 0 iteration 1 postprocess_us: missing')
+
+    def test_non_numeric_stage_value_is_reported_not_raised(self):
+        def mutate(rows):
+            rows[1]['preprocess_us'] = 'fast'
+        self.check(mutate, "run 0 iteration 1 preprocess_us: non-numeric ('fast')")
+
+    def test_stray_run_id(self):
+        def mutate(rows):
+            for r in rows[-7:]:
+                r['run'] = 7
+        self.check(mutate, 'run 7: in samples but not in run_reports')
+
+    def test_correct_true_with_non_finite(self):
+        def mutate(rows):
+            rows[4]['finite'] = False
+        self.check(mutate, 'run 0 iteration 4: correct=true but finite=False')
+
+    def test_correct_true_with_shape_mismatch(self):
+        def mutate(rows):
+            rows[4]['shape_ok'] = False
+        self.check(mutate, 'run 0 iteration 4: correct=true but shape_ok=False')
+
+    def test_failed_samples_are_evidence_not_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp)
+            rows = read_rows(d)
+            rows[0].update(correct=False, max_abs_error=1.0)
+            write_rows(d, rows)
+            summary = json.loads((d / 'ort_summary.json').read_text())
+            summary['all_correct'] = False
+            summary['run_reports'][0]['all_correct'] = False
+            (d / 'ort_summary.json').write_text(json.dumps(summary))
+            ok, mismatches = recompute_summary.verify(d)
+            self.assertTrue(ok, mismatches)
+
+    def test_repeats_below_min_repeats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp, repeats=2)
+            ok, mismatches = recompute_summary.verify(d)
+            self.assertFalse(ok)
+            self.assertTrue(any('repeats 2 < min-repeats 3' in m for m in mismatches), mismatches)
+
+    def test_min_repeats_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp, repeats=1)
+            ok, mismatches = recompute_summary.verify(d, min_repeats=1)
+            self.assertTrue(ok, mismatches)
 
 
 if __name__ == '__main__':

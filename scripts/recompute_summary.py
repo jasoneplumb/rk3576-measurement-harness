@@ -3,12 +3,24 @@
 against the published summary. Stdlib only — deliberately no NumPy, so a NumPy
 statistics bug or a summary-generation bug cannot hide itself.
 
-Usage: recompute_summary.py RESULTS_DIR [RESULTS_DIR ...]
+It also checks that the samples themselves are sound, because a defect the
+summary faithfully reflects would otherwise pass: every stage time numeric,
+finite and >= 0; each (run, iteration) unique and each run's iterations exactly
+0..iterations-1; the runs in the samples, in run_reports and 0..repeats-1 all
+the same set; no row with correct=true but finite or shape_ok false (the rule
+benchmark.evaluate() applies); and repeats >= --min-repeats (G4 asks for three
+independent runs). Samples with correct=false are recorded evidence, not a
+verifier failure: the check is that the summary tells the truth about them.
+Structural problems are reported, never raised.
+
+Usage: recompute_summary.py [--min-repeats N] RESULTS_DIR [RESULTS_DIR ...]
+  --min-repeats N  require at least N runs per summary (default 3)
 Exit nonzero on any mismatch.
 """
+import argparse
 import json
 import math
-import sys
+from collections import Counter
 from pathlib import Path
 
 STAGES = ('preprocess_us', 'inference_us', 'postprocess_us', 'total_us')
@@ -39,7 +51,90 @@ def close(a, b, atol=1e-6, rtol=1e-9):
     return abs(a - b) <= atol + rtol * max(abs(a), abs(b))
 
 
-def verify(results_dir):
+def is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def stage_problem(row, stage):
+    """Why a row's stage time is unusable, or None if it is numeric, finite, >= 0."""
+    if stage not in row:
+        return 'missing'
+    v = row[stage]
+    if not is_number(v):
+        return f'non-numeric ({v!r})'
+    if not math.isfinite(v):
+        return f'non-finite ({v})'
+    if v < 0:
+        return f'negative ({v})'
+    return None
+
+
+def span(values, limit=5):
+    shown = ', '.join(map(str, values[:limit]))
+    return f'[{shown}{", ..." if len(values) > limit else ""}]'
+
+
+def check_samples(where, rows, summary, min_repeats):
+    """Structural checks on one samples/summary pair.
+
+    Returns (mismatches, unsound_runs): runs whose stage values are unusable and
+    whose statistics therefore cannot be recomputed.
+    """
+    out = []
+    unsound = set()
+    iterations, repeats = summary['iterations'], summary['repeats']
+    if repeats < min_repeats:
+        out.append(f'{where}: repeats {repeats} < min-repeats {min_repeats}')
+
+    tagged = []
+    for n, r in enumerate(rows):
+        if not isinstance(r, dict) or 'run' not in r or 'iteration' not in r:
+            out.append(f'{where}: sample line {n + 1} lacks run/iteration')
+            continue
+        tagged.append(r)
+
+    for r in tagged:
+        run, it = r['run'], r['iteration']
+        for stage in STAGES:
+            problem = stage_problem(r, stage)
+            if problem:
+                out.append(f'{where} run {run} iteration {it} {stage}: {problem}')
+                unsound.add(run)
+        if r.get('correct') is True:
+            for flag in ('finite', 'shape_ok'):
+                if r.get(flag) is not True:
+                    out.append(f'{where} run {run} iteration {it}: '
+                               f'correct=true but {flag}={r.get(flag)!r}')
+
+    ids = Counter((r['run'], r['iteration']) for r in tagged)
+    for (run, it), count in sorted(ids.items(), key=repr):
+        if count > 1:
+            out.append(f'{where} run {run} iteration {it}: duplicated {count}x')
+
+    by_run = {}
+    for r in tagged:
+        by_run.setdefault(r['run'], set()).add(r['iteration'])
+    expected_iters = set(range(iterations))
+    for run in sorted(by_run, key=repr):
+        if by_run[run] != expected_iters:
+            missing = sorted(expected_iters - by_run[run])
+            extra = sorted(by_run[run] - expected_iters, key=repr)
+            out.append(f'{where} run {run}: iterations not exactly 0..{iterations - 1} '
+                       f'(missing {span(missing)}, unexpected {span(extra)})')
+
+    sample_runs = set(by_run)
+    report_runs = {rep.get('run') for rep in summary['run_reports']}
+    want = set(range(repeats))
+    for run in sorted(sample_runs - report_runs, key=repr):
+        out.append(f'{where} run {run}: in samples but not in run_reports')
+    for run in sorted(report_runs - want, key=repr):
+        out.append(f'{where} run {run}: in run_reports but outside 0..{repeats - 1}')
+    for run in sorted(want - report_runs):
+        out.append(f'{where} run {run}: expected by repeats={repeats} but not in run_reports')
+    return out, unsound
+
+
+def verify(results_dir, min_repeats=3):
     """Returns (ok, mismatches) for every *_samples.jsonl/*_summary.json pair."""
     d = Path(results_dir)
     mismatches = []
@@ -56,21 +151,30 @@ def verify(results_dir):
         summary = json.loads(summary_file.read_text())
         where = f'{d}/{backend}'
 
+        found, unsound = check_samples(where, rows, summary, min_repeats)
+        mismatches += found
+        rows = [r for r in rows if isinstance(r, dict) and 'run' in r]
+
         expected_rows = summary['iterations'] * summary['repeats']
         if len(rows) != expected_rows:
             mismatches.append(f'{where}: {len(rows)} samples, summary declares {expected_rows}')
-        if summary['all_correct'] != all(r['correct'] for r in rows):
+        if summary['all_correct'] != all(r.get('correct') is True for r in rows):
             mismatches.append(f'{where}: all_correct does not match raw samples')
 
         medians = []
+        skipped = False
         for report in summary['run_reports']:
             run = report['run']
             run_rows = [r for r in rows if r['run'] == run]
             if not run_rows:
                 mismatches.append(f'{where} run {run}: no raw samples')
+                skipped = True
                 continue
-            if report['all_correct'] != all(r['correct'] for r in run_rows):
+            if report['all_correct'] != all(r.get('correct') is True for r in run_rows):
                 mismatches.append(f'{where} run {run}: all_correct mismatch')
+            if run in unsound:
+                skipped = True  # already reported; statistics are undefined
+                continue
             for stage in STAGES:
                 mine = stats([r[stage] for r in run_rows])
                 theirs = report['stages'][stage]
@@ -80,7 +184,7 @@ def verify(results_dir):
                             f'{where} run {run} {stage}.{key}: '
                             f'recomputed {val} != published {theirs.get(key)}')
             medians.append(stats([r['inference_us'] for r in run_rows])['median_us'])
-        if medians:
+        if medians and not skipped:
             for got, pub in zip(medians, summary['run_inference_median_us']):
                 if not close(got, pub):
                     mismatches.append(f'{where}: run median {got} != published {pub}')
@@ -90,11 +194,15 @@ def verify(results_dir):
 
 
 def main():
-    if len(sys.argv) < 2:
-        raise SystemExit(__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('results_dirs', nargs='+', metavar='RESULTS_DIR')
+    parser.add_argument('--min-repeats', type=int, default=3, metavar='N',
+                        help='require at least N runs per summary (default: 3)')
+    args = parser.parse_args()
     all_ok = True
-    for d in sys.argv[1:]:
-        ok, mismatches = verify(d)
+    for d in args.results_dirs:
+        ok, mismatches = verify(d, args.min_repeats)
         all_ok &= ok
         status = 'PASS' if ok else 'FAIL'
         print(f'{status}: {d}')

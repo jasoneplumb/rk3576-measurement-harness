@@ -24,6 +24,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [multicontext: ResNet50](docs/results-multicontext-resnet50.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
 [KWS slice design](docs/design-wake-word-slice.md) ·
+[workload research suite](docs/design-workload-suite.md) ·
 [KWS baseline](docs/results-kws-baseline.md) ·
 [KWS Stage 1 logits contract](docs/results-kws-stage1.md) ·
 [KWS Stage 2 corpus accuracy](docs/results-kws-stage2.md) ·
