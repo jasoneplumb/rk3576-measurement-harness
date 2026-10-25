@@ -90,6 +90,8 @@ def check_samples(where, rows, summary, min_repeats):
     for n, r in enumerate(rows):
         if not isinstance(r, dict) or 'run' not in r or 'iteration' not in r:
             out.append(f'{where}: sample line {n + 1} lacks run/iteration')
+            if isinstance(r, dict) and 'run' in r:
+                unsound.add(r['run'])  # its stage values go unchecked
             continue
         tagged.append(r)
 

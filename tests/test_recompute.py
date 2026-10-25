@@ -130,6 +130,12 @@ class TestStructuralChecks(unittest.TestCase):
             rows[1]['preprocess_us'] = 'fast'
         self.check(mutate, "run 0 iteration 1 preprocess_us: non-numeric ('fast')")
 
+    def test_missing_iteration_with_bad_stage_is_reported_not_raised(self):
+        def mutate(rows):
+            del rows[1]['iteration']
+            del rows[1]['postprocess_us']
+        self.check(mutate, 'sample line 2 lacks run/iteration')
+
     def test_stray_run_id(self):
         def mutate(rows):
             for r in rows[-7:]:
