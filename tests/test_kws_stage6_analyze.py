@@ -174,6 +174,16 @@ class W(unittest.TestCase):
         self.assertEqual(out['W2_resume_cost']['result'], 'FAIL')              # suspended calls were faster
         self.assertEqual(evaluate_w({})['W1_suspend_threshold']['result'], 'FAIL')
 
+    def test_malformed_summaries_fail_instead_of_raising(self):
+        empty = ({'per_gap': {}}, [])                                         # no gaps, no trials
+        zero_n = ({'per_gap': {'0': {'n': 0, 'suspended_before': 0}}}, [{'inference_us': 1.0, 'before': {}}])
+        out = evaluate_w({'w1': empty, 'w2': zero_n})
+        for key in ('W1_suspend_threshold', 'W2_resume_cost'):
+            self.assertEqual(out[key]['result'], 'FAIL')
+        self.assertIn('IndexError', out['W1_suspend_threshold']['per_invocation']['w1']['detail'])
+        self.assertIn('ZeroDivisionError', out['W1_suspend_threshold']['per_invocation']['w2']['detail'])
+        self.assertIn('KeyError', out['W2_resume_cost']['per_invocation']['w2']['detail'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -171,6 +171,25 @@ def latency_bounds_ms(arm):
     return i / 2 - 40, i / 2 + i / 4 + 20
 
 
+MISSING_EVIDENCE = (KeyError, TypeError, ZeroDivisionError, IndexError, ValueError)
+
+
+def guarded(check, *args):
+    """Runs one prediction check (returning (ok, detail)) -> {'pass', 'detail'}.
+    Missing or malformed evidence (an absent run, a zero baseline, an empty W
+    summary) fails the check and is recorded; it never raises past here, so
+    one bad input costs one prediction, not the report."""
+    try:
+        ok, detail = check(*args)
+    except MISSING_EVIDENCE as e:
+        return {'pass': False, 'detail': f'evidence missing: {e!r}'}
+    return {'pass': bool(ok), 'detail': detail}
+
+
+def overall(results):
+    return 'PASS' if results and all(v['pass'] for v in results.values()) else 'FAIL'
+
+
 def evaluate(runs, w_summaries):
     """Each prediction per pass, then overall: PASS only if it holds in every
     pass. A run missing its evidence makes the prediction FAIL for that pass
@@ -180,14 +199,8 @@ def evaluate(runs, w_summaries):
     out = {}
 
     def per_pass(name, fn):
-        res = {}
-        for p in passes:
-            try:
-                ok, detail = fn(p)
-            except (KeyError, TypeError, ZeroDivisionError) as e:   # e.g. A0 with no evaluator wakeups
-                ok, detail = False, f'evidence missing: {e!r}'
-            res[str(p)] = {'pass': bool(ok), 'detail': detail}
-        out[name] = {'per_pass': res, 'result': 'PASS' if all(v['pass'] for v in res.values()) else 'FAIL'}
+        res = {str(p): guarded(fn, p) for p in passes}
+        out[name] = {'per_pass': res, 'result': overall(res)}
 
     pipeline_arms = list(ARM_CONFIG)
 
@@ -250,29 +263,32 @@ def evaluate(runs, w_summaries):
     return out
 
 
-def evaluate_w(w_summaries):
+def w1_check(summary):
     """W1: the fraction of calls that found the NPU suspended never falls as
-    the gap grows (non-decreasing, per invocation), and is 0 at gap 0 and 1
-    at the longest gap. W2: calls that found it suspended take longer at the
-    median than calls that found it active (pooled over gaps, per invocation)."""
-    out = {}
-    w1, w2 = {}, {}
-    for name, (summary, trials) in w_summaries.items():
-        gaps = sorted(summary['per_gap'], key=int)
-        frac = [summary['per_gap'][g]['suspended_before'] / summary['per_gap'][g]['n'] for g in gaps]
-        mono = all(b >= a for a, b in zip(frac, frac[1:]))
-        w1[name] = {'pass': bool(mono and frac[0] == 0 and frac[-1] == 1),
-                    'detail': {'suspended_fraction_by_gap_ms': dict(zip(gaps, frac))}}
-        sus = sorted(t['inference_us'] for t in trials if t['before']['status'] == 'suspended')
-        act = sorted(t['inference_us'] for t in trials if t['before']['status'] == 'active')
-        ms, ma = (percentile(sus, 50) if sus else None), (percentile(act, 50) if act else None)
-        w2[name] = {'pass': bool(sus and act and ms > ma),
-                    'detail': {'median_us_suspended_before': ms, 'median_us_active_before': ma,
-                               'n_suspended': len(sus), 'n_active': len(act)}}
-    for key, res in (('W1_suspend_threshold', w1), ('W2_resume_cost', w2)):
-        out[key] = {'per_invocation': res,
-                    'result': 'PASS' if res and all(v['pass'] for v in res.values()) else 'FAIL'}
-    return out
+    the gap grows, and is 0 at gap 0 and 1 at the longest gap."""
+    gaps = sorted(summary['per_gap'], key=int)
+    frac = [summary['per_gap'][g]['suspended_before'] / summary['per_gap'][g]['n'] for g in gaps]
+    mono = all(b >= a for a, b in zip(frac, frac[1:]))
+    return mono and frac[0] == 0 and frac[-1] == 1, {'suspended_fraction_by_gap_ms': dict(zip(gaps, frac))}
+
+
+def w2_check(trials):
+    """W2: calls that found the NPU suspended take longer at the median than
+    calls that found it active (pooled over gaps)."""
+    sus = sorted(t['inference_us'] for t in trials if t['before']['status'] == 'suspended')
+    act = sorted(t['inference_us'] for t in trials if t['before']['status'] == 'active')
+    ms, ma = (percentile(sus, 50) if sus else None), (percentile(act, 50) if act else None)
+    return bool(sus and act and ms > ma), {'median_us_suspended_before': ms, 'median_us_active_before': ma,
+                                           'n_suspended': len(sus), 'n_active': len(act)}
+
+
+def evaluate_w(w_summaries):
+    """W1 and W2 per invocation; PASS only if each holds in every invocation
+    (and at least one ran)."""
+    w1 = {name: guarded(w1_check, summary) for name, (summary, _) in w_summaries.items()}
+    w2 = {name: guarded(w2_check, trials) for name, (_, trials) in w_summaries.items()}
+    return {key: {'per_invocation': res, 'result': overall(res)}
+            for key, res in (('W1_suspend_threshold', w1), ('W2_resume_cost', w2))}
 
 
 def main():
