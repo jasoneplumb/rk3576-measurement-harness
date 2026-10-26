@@ -6,6 +6,70 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-10-26
+
+The KWS slice gains duty cycling (Stage 6): batching the pipeline's work,
+measured as power-state residency and latency, with energy explicitly NOT
+measured. A workload research suite roadmap is integrated, and the evidence
+verifier now checks the raw samples themselves.
+
+### Added
+- KWS Stage 6 (#3, #40): duty cycling by burst evaluation with capture
+  always on, pre-registered (`docs/preregistration-kws-stage6.md`, pushed
+  before any measured run).
+  - Twelve unattended 600 s runs in two seeded passes:
+    - an idle reference and a continuous baseline;
+    - compute bursts of 200 ms and 1 s (`live_eval.py --burst-ms`);
+    - ALSA periods of 200 ms and 1 s.
+  - Results (`docs/results-kws-stage6.md`):
+    - **Decisions invariant:** 149,760 windows recomputed offline with
+      bit-identical logits.
+    - **Work and idle depth unchanged:** A72 busy share (0.043–0.047) and
+      `cpu-sleep` share (0.949–0.954) did not move in any arm.
+    - **Wakeups fall:** A72 idle entries went from 409–461/s to
+      176–213/s with a 1 s period (idle reference: 157–191/s).
+    - **NPU runtime PM:** active share went from 0.993 to 0.915–0.942
+      with 1 s batches.
+    - **Latency cost:** median sample-to-decision latency went from
+      4.0 ms to 94.5–598 ms.
+    - **Predictions:** P1–P8 passed. W2 passed: waking the NPU adds about
+      3 ms per call. W1 failed: the NPU occasionally suspends even at
+      10–500 ms gaps.
+  - `scripts/residency.py` (stdlib): snapshot and delta of OS power-state
+    counters readable without root (cpuidle, cpufreq, devfreq, runtime PM,
+    interrupts, context switches). These are counters, not power.
+  - `live_eval.py`:
+    - per-window sample-to-decision latency from the driver's
+      (hw_pos, t_hw) pair, which includes the DMA-buffer wait that
+      acquisition-to-decision latency hides;
+    - residency snapshots around each run;
+    - `--mode recompute` for the bit-for-bit invariance check.
+  - New Stage 6 scripts:
+    - `scripts/kws_stage6_board.sh`: the unattended protocol, run under a
+      keeper ssh session;
+    - `scripts/npu_wake.py`: NPU wake-up after idle gaps;
+    - `scripts/kws_stage6_analyze.py`: the pre-registered decision rules.
+      Missing or malformed evidence fails a prediction instead of
+      crashing the report.
+- Workload research suite roadmap (#37, #39): `docs/design-workload-suite.md`
+  adapts an external 9-workload proposal (MobileNetV2 → YOLO11 → YAMNet →
+  segmentation → Whisper). It includes phase gates, an adapter contract
+  layered over #14, and RK3576 support statuses corrected against the pinned
+  zoo commit. MobileNetV2 is tracked in #38.
+
+### Changed
+- `scripts/recompute_summary.py` (#39) now also checks that the raw samples
+  are sound:
+  - stage times are finite and non-negative;
+  - each (run, iteration) pair is unique and contiguous;
+  - runs are consistent with `run_reports`;
+  - `correct` implies `finite` and `shape_ok`;
+  - `--min-repeats` (default 3) enforces G4's three runs in `make verify`
+    and `make evidence`; the CI smoke run passes 1.
+
+### Documentation
+- README and the KWS roadmap updated for Stage 6 (#40).
+
 ## [0.7.0] - 2026-10-22
 
 The KWS vertical slice gains its first measured energy figures: whole-device
