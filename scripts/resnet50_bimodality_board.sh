@@ -1,15 +1,15 @@
 #!/bin/sh
 # Issue #24 board protocol (docs/preregistration-resnet50-bimodality.md):
 # single-context ResNet50 call time unpinned vs pinned to each CPU cluster,
-# with the calling thread's CPU and its policy's frequency recorded per call
-# (outside the timed region). No sudo: affinity via sched_setaffinity, the
+# with the calling thread's CPU, its policy's frequency and the DDR/NPU devfreq
+# recorded per call (outside the timed region). No sudo: affinity via sched_setaffinity, the
 # governor stays ondemand and is recorded, never set. Run under one keeper ssh
 # session with the user audio units stopped (scripts/kws_stage6_board.sh
 # audio-stop / audio-restore), so the background matches Stage 6's.
 #
 #   smoke                not data: 5 warm-up + 20 calls x 1 run per arm
 #   schedule             the pre-registered arm order (seed 24)
-#   run-all              detach: two passes of U, A72, A53, 30 s settle each
+#   run-all              detach: two passes of U, A72, A53, A72c, 30 s settle each
 #   status               progress of the detached run
 #   arm <name> <dir> [benchmark.py args]   internal: one arm invocation
 #   run-all-inner        internal
@@ -23,7 +23,7 @@ STATE=results_board_rn50_bimodality
 OUT=results_board_rn50_bimodality_runs
 SETTLE=30
 SEED=24
-ARMS="U A72 A53"
+ARMS="U A72 A53 A72c"
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 log() { echo "$(date -u +%FT%TZ) $*" >> "$STATE/progress.log"; }
@@ -31,9 +31,10 @@ no_benchmark() { pgrep -f "[s]cripts/benchmark.py" > /dev/null && fail "a benchm
 
 arm() {           # $1: arm, $2: output dir, then extra benchmark.py args
   case "$1" in
-    U) cpus="" ;;
-    A72) cpus="--cpus 4-7" ;;
-    A53) cpus="--cpus 0-3" ;;
+    U) flags="" ;;
+    A72) flags="--cpus 4-7" ;;
+    A53) flags="--cpus 0-3" ;;
+    A72c) flags="--cpus 4-7 --warmup 0" ;;   # cold start: measured calls begin at the DDR level idle left
     *) fail "unknown arm $1" ;;
   esac
   dir=$2
@@ -42,7 +43,7 @@ arm() {           # $1: arm, $2: output dir, then extra benchmark.py args
   $PY scripts/residency.py snapshot --out "$dir/residency_pre.json"
   # shellcheck disable=SC2086
   $PY scripts/benchmark.py --backend rknn --model "$MODEL" --input "$INPUT" --reference "$REFERENCE" \
-    --atol 0.06 --rtol 0 --tolerance-basis "$BASIS" --core-mask 0 --record-placement $cpus --out "$dir" "$@"
+    --atol 0.06 --rtol 0 --tolerance-basis "$BASIS" --core-mask 0 --record-placement $flags --out "$dir" "$@"
   $PY scripts/residency.py snapshot --out "$dir/residency_post.json"
   $PY scripts/residency.py delta "$dir/residency_pre.json" "$dir/residency_post.json" --out "$dir/residency_delta.json"
 }
@@ -64,7 +65,7 @@ case "${1:-}" in
   smoke)
     no_benchmark
     d="$STATE/smoke_$(date -u +%Y%m%dT%H%M%SZ)"
-    for a in $ARMS; do
+    for a in U A72 A53; do
       arm "$a" "$d/$a" --warmup 5 --iterations 20 --repeats 1 > "$d.$a.log" 2>&1 || { tail -5 "$d.$a.log"; fail "smoke $a"; }
     done
     echo "SMOKE_DONE $d"

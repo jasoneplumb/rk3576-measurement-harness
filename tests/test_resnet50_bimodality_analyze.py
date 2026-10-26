@@ -8,7 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
-from resnet50_bimodality_analyze import (bimodality, evaluate, max_freq_share, overall, p4_groups, residence,
+from resnet50_bimodality_analyze import (DDR_HIGH_HZ, DDR_LOW_HZ, answered, bimodality, evaluate, max_freq_share,
+                                         overall, p4_groups, p6_ddr_level, p7_cluster_and_ddr, residence,
                                          two_medians_split)
 
 
@@ -17,9 +18,10 @@ def normal(n, mu_ms, sd_ms, seed):
     return [rng.gauss(mu_ms, sd_ms) * 1000 for _ in range(n)]
 
 
-def row(us, cpu_before, cpu_after=None, khz=2208000):
-    return {'inference_us': us, 'cpu_before': cpu_before,
-            'cpu_after': cpu_before if cpu_after is None else cpu_after, 'cpu_khz_before': khz}
+def row(us, cpu_before, cpu_after=None, khz=2208000, ddr=DDR_HIGH_HZ, iteration=100):
+    return {'inference_us': us, 'cpu_before': cpu_before, 'iteration': iteration,
+            'cpu_after': cpu_before if cpu_after is None else cpu_after, 'cpu_khz_before': khz,
+            'ddr_hz_before': ddr}
 
 
 class BimodalityRule(unittest.TestCase):
@@ -105,8 +107,38 @@ class Predictions(unittest.TestCase):
                      self.arm(p, 'U', normal(300, 26.5, 0.4, 20 + p) + normal(300, 33.5, 0.4, 30 + p), 5, 2208000)]
             for r in runs[-1]['rows'][300:]:
                 r['cpu_before'] = r['cpu_after'] = 2      # the slow half ran on the A53
-        res = {k: v['result'] for k, v in evaluate(runs).items()}
+        predictions = evaluate(runs)
+        res = {k: v['result'] for k, v in predictions.items()}
+        self.assertEqual(res.pop('P6_ddr_level_sets_call_time'), 'NOT TESTABLE')   # one DDR level only
         self.assertEqual(set(res.values()), {'PASS'}, res)
+        verdict = answered(predictions)
+        self.assertTrue(verdict['cluster_only'] and verdict['cluster_and_ddr'] and verdict['answered'], verdict)
+
+    def test_p6_low_ddr_slower_within_a_cluster(self):
+        rows = ([row(33_500, 5, ddr=DDR_LOW_HZ)] * 15 + [row(26_500, 5)] * 100
+                + [row(42_000, 1, ddr=DDR_LOW_HZ)] * 3)              # a53 group: too few low-level calls
+        ok, detail = p6_ddr_level([{'arm': 'A72', 'rows': rows}])
+        self.assertTrue(ok)
+        self.assertTrue(detail['A72/a72']['tested'])
+        self.assertFalse(detail['A72/a53']['tested'])
+        flat = [row(26_500, 5, ddr=DDR_LOW_HZ)] * 15 + [row(26_500, 5)] * 100
+        self.assertFalse(p6_ddr_level([{'arm': 'A72', 'rows': flat}])[0])
+        self.assertIsNone(p6_ddr_level([{'arm': 'A72', 'rows': [row(26_500, 5)] * 100}])[0])
+
+    def test_cold_start_calls_excluded(self):
+        rows = [row(60_000, 5, ddr=DDR_LOW_HZ, iteration=i) for i in range(5)] + [row(26_500, 5)] * 40
+        self.assertTrue(p7_cluster_and_ddr([{'arm': 'A72c', 'rows': rows}])[0])
+        self.assertIsNone(p6_ddr_level([{'arm': 'A72c', 'rows': rows}])[0])     # the low-DDR calls were cold
+
+    def test_p7_predicted_modes(self):
+        rows = ([row(26_500, 5)] * 40 + [row(33_500, 5, ddr=DDR_LOW_HZ)] * 40 + [row(33_500, 1)] * 40
+                + [row(42_000, 1, ddr=DDR_LOW_HZ)] * 40 + [row(28_000, 5, ddr=1968000000)] * 40)
+        ok, detail = p7_cluster_and_ddr([{'arm': 'U', 'rows': rows}])
+        self.assertTrue(ok)
+        self.assertEqual(len(detail['groups']), 4)             # the 1968 MHz level carries no prediction
+        self.assertAlmostEqual(detail['coverage'], 160 / 200)  # ... so its calls are not explained
+        rows[0:40] = [row(33_500, 5)] * 40                     # A72 at the high level, but slow
+        self.assertFalse(p7_cluster_and_ddr([{'arm': 'U', 'rows': rows}])[0])
 
     def test_evaluate_missing_arm_fails_not_raises(self):
         runs = [self.arm(1, 'A72', normal(600, 26.5, 0.4, 1), 5, 2208000)]
