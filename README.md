@@ -22,6 +22,8 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [RKNN conversion](docs/results-rknn-conversion.md) ·
 [multicontext: tiny CNN](docs/results-multicontext.md) ·
 [multicontext: ResNet50](docs/results-multicontext-resnet50.md) ·
+[ResNet50 bimodality pre-registration](docs/preregistration-resnet50-bimodality.md) ·
+[ResNet50 bimodality](docs/results-resnet50-bimodality.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
 [KWS slice design](docs/design-wake-word-slice.md) ·
 [workload research suite](docs/design-workload-suite.md) ·

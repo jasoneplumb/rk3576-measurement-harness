@@ -15,6 +15,22 @@ high-resolution; clock info is recorded in every summary):
 Correctness comparison against the stored reference happens **outside** the
 timed region. Trace/span IDs are generated outside timed intervals.
 
+**Placement (optional, summary schema 1.3).**
+- **`--cpus`:** sets the process's CPU affinity before the backend loads, and
+  verifies it against `/proc/self/status` `Cpus_allowed_list`. Every summary
+  records requested and verified affinity, plus a cpufreq snapshot before and
+  after.
+- **`--record-placement`:** adds per-call fields, read just before and just
+  after each timed call, never inside it:
+  - the calling thread's CPU (`/proc/thread-self/stat` field 39);
+  - that CPU's policy frequency;
+  - the DDR and NPU devfreq.
+
+  No governor is set; frequencies are observed. On this board the submitting
+  thread's cluster sets ResNet50's call time (A72 ~26 ms, A53 ~34 ms;
+  `docs/results-resnet50-bimodality.md`), so placement belongs in the
+  provenance of any CPU-sensitive call time.
+
 ## Protocol
 
 - 30 warm-up iterations (discarded), 200 measured iterations, 3 runs per
