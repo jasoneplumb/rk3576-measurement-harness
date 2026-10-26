@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-SCHEMA_VERSION = '1.2'
+SCHEMA_VERSION = '1.3'  # 1.3 adds cpus_requested/allowed, cpufreq_pre/post, optional per-call placement
 STAGES = ('preprocess_us', 'inference_us', 'postprocess_us', 'total_us')
 # Single source of truth for default tolerances; reference_oracle.py imports
 # these so the justification can never describe a tolerance the harness
@@ -55,25 +55,29 @@ def resolved_packages():
         return [f'unavailable: {e}']
 
 
+def read_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
 def host_provenance():
     """Static host/board identity. Collected once, entirely outside timed regions.
     Fields are best-effort: /proc paths exist on Linux (container or board), not macOS."""
     info={'cpu_count':os.cpu_count(),'kernel':platform.release()}
-    def read(p):
-        try: return Path(p).read_text()
-        except Exception: return None
-    cpuinfo=read('/proc/cpuinfo')
+    cpuinfo=read_text('/proc/cpuinfo')
     if cpuinfo:
         for line in cpuinfo.splitlines():
             if line.lower().startswith(('model name','hardware','cpu part')):
                 info['cpu_model']=line.split(':',1)[1].strip(); break
-    meminfo=read('/proc/meminfo')
+    meminfo=read_text('/proc/meminfo')
     if meminfo:
         try:
             info['mem_total_kb']=int(meminfo.split('MemTotal:')[1].split('kB')[0].strip())
         except Exception:
             pass
-    dt=read('/proc/device-tree/model')  # present on the RK3576 board, absent on x86
+    dt=read_text('/proc/device-tree/model')  # present on the RK3576 board, absent on x86
     if dt:
         info['device_tree_model']=dt.replace('\x00',' ').strip()
     return info
@@ -82,6 +86,75 @@ def host_provenance():
 def loadavg():
     try: return list(os.getloadavg())
     except Exception: return None
+
+
+def parse_cpu_list(text):
+    """Kernel cpu-list format ('0-3,6') -> sorted list of cpu ids."""
+    cpus = set()
+    for part in text.strip().split(','):
+        if not part:
+            continue
+        lo, _, hi = part.partition('-')
+        lo, hi = int(lo), int(hi or lo)
+        if hi < lo:
+            raise ValueError(f'bad cpu range {part!r}')
+        cpus.update(range(lo, hi + 1))
+    return sorted(cpus)
+
+
+def cpufreq_snapshot():
+    """Governor and current frequency of every cpufreq policy (Linux sysfs,
+    readable without root); empty where absent (macOS, most containers)."""
+    base = Path('/sys/devices/system/cpu/cpufreq')
+    return {p.name: {'cpus': read_text(p / 'related_cpus'), 'governor': read_text(p / 'scaling_governor'),
+                     'cur_khz': read_text(p / 'scaling_cur_freq')}
+            for p in sorted(base.glob('policy*'))} if base.exists() else {}
+
+
+def cpus_allowed():
+    for line in (read_text('/proc/self/status') or '').splitlines():
+        if line.startswith('Cpus_allowed_list:'):
+            return parse_cpu_list(line.split(':', 1)[1])
+    return None
+
+
+def pin(a):
+    """Applies a.cpus (kernel cpu-list; None leaves affinity alone) to this
+    process before any runtime or child starts, then verifies it against
+    /proc/self/status Cpus_allowed_list. Returns (requested, allowed)."""
+    requested = None
+    if a.cpus:
+        requested = parse_cpu_list(a.cpus)
+        os.sched_setaffinity(0, requested)
+    allowed = cpus_allowed()
+    if requested is not None and allowed != requested:
+        raise SystemExit(f'FAIL: process may run on cpus {allowed}, requested {requested}')
+    return requested, allowed
+
+
+def stat_processor(text):
+    """Field 39 ('processor': the CPU the task last ran on) of a
+    /proc/<pid>/stat line. comm (field 2) may hold spaces or ')', so fields
+    are counted after its last ')'; field 3 is index 0 there."""
+    return int(text.rsplit(')', 1)[1].split()[36])
+
+
+class Placement:
+    """Per-call placement probe (#24), called OUTSIDE the timed region: the
+    CPU the calling thread is on (/proc/thread-self/stat field 39) and the
+    current frequency of that CPU's cpufreq policy (scaling_cur_freq, kHz).
+    The governor is not controlled; this records it, never sets it. Returns
+    (None, None) pieces where procfs/sysfs are absent (macOS, most containers)."""
+    def __init__(self, cpufreq_root='/sys/devices/system/cpu/cpufreq', stat='/proc/thread-self/stat'):
+        self.stat=Path(stat)
+        self.freq={int(c):p/'scaling_cur_freq' for p in sorted(Path(cpufreq_root).glob('policy*'))
+                   for c in (read_text(p/'related_cpus') or '').split()}
+    def __call__(self):
+        try: cpu=stat_processor(self.stat.read_text())
+        except (OSError,IndexError,ValueError): return None,None
+        try: khz=int(self.freq[cpu].read_text()) if cpu in self.freq else None
+        except (OSError,ValueError): khz=None
+        return cpu,khz
 
 
 class OrtBackend:
@@ -213,9 +286,12 @@ def evaluate(flat, ref, atol, rtol):
     return {'correct':correct,'finite':finite,'shape_ok':shape_ok,'max_abs_error':err}
 
 
-def run_measurement(backend, backend_name, x, expected, warmup, iterations, repeats, atol, rtol, trace):
+def run_measurement(backend, backend_name, x, expected, warmup, iterations, repeats, atol, rtol, trace,
+                    placement=None):
     """warmup calls are made and discarded before each run's measured batch;
-    one extra untimed probe call after each batch records output shape/dtype."""
+    one extra untimed probe call after each batch records output shape/dtype.
+    placement (a Placement, optional) is read just before and just after each
+    timed iteration, never inside it."""
     ref=np.asarray(expected,dtype=np.float32).reshape(-1)
     rows=[]; reports=[]
     for run in range(repeats):
@@ -224,11 +300,17 @@ def run_measurement(backend, backend_name, x, expected, warmup, iterations, repe
         run_rows=[]
         for i in range(iterations):
             span=uuid.uuid4().hex[:16]                      # outside measured intervals
+            before=placement() if placement else None       # outside measured intervals
             durations,arr,flat,top=timed_iteration(backend,x)
+            after=placement() if placement else None        # outside measured intervals
             check=evaluate(flat,ref,atol,rtol)              # outside measured intervals
             for k,v in durations.items(): batch[k].append(v)
-            run_rows.append({'run':run,'iteration':i,'trace_id':trace,'span_id':span,
-                             'backend':backend_name,'argmax':top,**check,**durations})
+            row={'run':run,'iteration':i,'trace_id':trace,'span_id':span,
+                 'backend':backend_name,'argmax':top,**check,**durations}
+            if placement:
+                row.update(cpu_before=before[0],cpu_khz_before=before[1],
+                           cpu_after=after[0],cpu_khz_after=after[1])
+            run_rows.append(row)
         probe=np.asarray(backend.infer(x))                  # untimed, after the batch
         reports.append({'run':run,'stages':{k:percentiles(v) for k,v in batch.items()},
                         'all_correct':all(r['correct'] for r in run_rows),
@@ -253,6 +335,11 @@ def main():
                    help='justification embedded in the summary; must match the enforced atol/rtol')
     p.add_argument('--core-mask',choices=list(RknnBackend.CORE_MASKS),default='0',
                    help='rknn NPU core mask (requested; the runtime may substitute silently)')
+    p.add_argument('--cpus',help="this process's CPU affinity (kernel cpu-list, e.g. 4-7), set before the "
+                                 'backend loads and verified via /proc/self/status Cpus_allowed_list')
+    p.add_argument('--record-placement',action='store_true',
+                   help="per call, outside the timed region: the calling thread's CPU and its cpufreq "
+                        "policy's current frequency, before and after the call")
     a=p.parse_args()
     if min(a.warmup,a.iterations,a.repeats)<0 or a.iterations==0 or a.repeats==0:
         p.error('iterations/repeats must be positive; warmup must not be negative')
@@ -264,14 +351,16 @@ def main():
     x=np.load(a.input,allow_pickle=False).astype(np.float32)
     expected=np.load(a.reference,allow_pickle=False)
     tolerance_basis=load_tolerance_basis(a.backend,a.tolerance_basis,a.atol,a.rtol)
+    cpus_requested,allowed=pin(a)                           # before the runtime starts its threads
     backend=OrtBackend(a.model) if a.backend=='ort' else RknnBackend(a.model,a.core_mask)
+    placement=Placement() if a.record_placement else None
     trace=uuid.uuid4().hex
-    load_pre=loadavg()
+    load_pre,freq_pre=loadavg(),cpufreq_snapshot()
     try:
         rows,reports=run_measurement(backend,a.backend,x,expected,
-                                     a.warmup,a.iterations,a.repeats,a.atol,a.rtol,trace)
+                                     a.warmup,a.iterations,a.repeats,a.atol,a.rtol,trace,placement)
     finally: backend.close()
-    load_post=loadavg()
+    load_post,freq_post=loadavg(),cpufreq_snapshot()
     all_correct=all(r['correct'] for r in rows)
     medians=[r['stages']['inference_us']['median_us'] for r in reports]
     metadata={'schema_version':SCHEMA_VERSION,'utc':datetime.now(timezone.utc).isoformat(),
@@ -287,6 +376,9 @@ def main():
               'resolved_packages':resolved_packages(),
               'host':host_provenance(),
               'loadavg_pre':load_pre,'loadavg_post':load_post,
+              'cpus_requested':cpus_requested,'cpus_allowed':allowed,
+              'cpufreq_pre':freq_pre,'cpufreq_post':freq_post,
+              'placement_recorded':placement is not None,
               'trace_id':trace,'platform':platform.platform(),
               'machine':platform.machine(),'python':platform.python_version(),
               'model_file':a.model,'model_sha256':sha(a.model),
@@ -301,6 +393,14 @@ def main():
                           'runtime_inference_call':'observed wall time, includes binding/scheduling overhead',
                           'postprocess_argmax':'observed wall time',
                           'output_validation':'shape, finiteness, tolerance vs stored reference (observed, outside timed region)',
+                          'cpu_affinity':(f'requested {a.cpus}, verified (Cpus_allowed_list)' if a.cpus
+                                          else 'not requested; Cpus_allowed_list recorded'),
+                          'cpu_placement':('per call: calling thread CPU before and after the timed call, '
+                                           'read outside it; migration inside the call is not observed'
+                                           if placement else 'NOT recorded'),
+                          'cpu_frequency':('per call: scaling_cur_freq of that CPU policy before and after '
+                                           'the timed call (governor uncontrolled, recorded, never set)'
+                                           if placement else 'per invocation only (cpufreq_pre/post snapshots)'),
                           'npu_execution':'NOT independently observed',
                           'memory_bandwidth':'NOT measured',
                           'power':'NOT measured','thermal':'NOT measured'},
@@ -313,7 +413,7 @@ def main():
     (out/f'{a.backend}_summary.json').write_text(json.dumps(metadata,indent=2)+'\n')
     print(json.dumps({'backend':a.backend,'run_inference_median_us':medians,
                       'median_range_us':metadata['run_median_range_us'],
-                      'correct':all_correct,
+                      'correct':all_correct,'cpus_allowed':allowed,
                       'sample_count':len(rows),'summary':str(out/f'{a.backend}_summary.json')},indent=2))
     if not all_correct:
         bad=sum(1 for r in rows if not r['correct'])
