@@ -339,6 +339,10 @@ class StdinBarrier:
 
 
 def worker_main(a):
+    """One context in its own interpreter: load + warm up, barrier, then the
+    measured loop of multicontext_experiment.worker. Writes its request rows
+    as a requests.jsonl shard and its identity (pid, clock, runtime, verified
+    CPU affinity, error) to worker.json, both in --shard-dir."""
     import benchmark
     import numpy as np
     from multicontext_experiment import worker
@@ -353,24 +357,32 @@ def worker_main(a):
         worker(a.ctx_id, backend, x, ref, a.requests, a.atol, a.rtol, StdinBarrier(), out)
     finally:
         backend.close()
-    Path(a.rows_out).write_text(json.dumps({
-        'pid': os.getpid(), 'clock': clock.implementation,
-        'runtime_library': backend.runtime_library,
-        'runtime_version': backend.runtime_version, **out[a.ctx_id]}) + '\n')
+    shard = Path(a.shard_dir)
+    (shard / 'requests.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in out[a.ctx_id]['rows']))
+    (shard / 'worker.json').write_text(json.dumps({
+        'pid': os.getpid(), 'clock': clock.implementation, 'cpus_allowed': benchmark.cpus_allowed(),
+        'runtime': backend.runtime, 'runtime_library': backend.runtime_library,
+        'runtime_version': backend.runtime_version,
+        'error': out[a.ctx_id]['error']}) + '\n')
     print(f'{CTL}DONE', flush=True)
 
 
-def run_python_execution(a, masks, workdir, timeout):
+def run_python_execution(a, masks, workdir, timeout, ctx_prefix='proc', id_key='proc_id'):
+    """One Python process per requested mask (own interpreter + RKNNLite),
+    released together by a stdin barrier once every worker is warm. Each
+    worker writes a requests.jsonl shard; the shards are merged here, the
+    context id under id_key ('proc_id' for this experiment, 'context_id'
+    for multicontext_experiment --processes). Returns (process records, rows)."""
     procs = []
     for i, m in enumerate(masks):
         d = Path(workdir) / f'proc{i}'
         d.mkdir(parents=True, exist_ok=True)
-        pid_ = f'proc{i}_core{m}'
+        pid_ = f'{ctx_prefix}{i}_core{m}'
         cmd = [sys.executable, str(SCRIPTS / 'process_parallel_experiment.py'), '--worker',
                '--model', a.model, '--input', a.input, '--reference', a.reference,
                '--core-mask', m, '--ctx-id', pid_, '--requests', str(a.requests),
                '--warmup', str(a.warmup), '--atol', str(a.atol), '--rtol', str(a.rtol),
-               '--rows-out', str(d / 'rows.json')]
+               '--shard-dir', str(d)]
         ready = threading.Event()
         p = {'proc_id': pid_, 'mask': m, 'dir': d, 'lines': [], 'ready': ready}
         p['popen'] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -406,19 +418,23 @@ def run_python_execution(a, masks, workdir, timeout):
         p['popen'].stdout.close()
         p['popen'].stdin.close()
         (p['dir'] / 'stdout.log').write_text(''.join(f'{t} {s}\n' for t, s in p['lines']))
-        res = json.loads((p['dir'] / 'rows.json').read_text()) if (p['dir'] / 'rows.json').exists() else {}
-        if rc != 0 or res.get('error') or len(res.get('rows', [])) != a.requests:
-            errors.append(f"{p['proc_id']}: rc={rc} error={res.get('error')}")
+        meta_file, shard_file = p['dir'] / 'worker.json', p['dir'] / 'requests.jsonl'
+        res = json.loads(meta_file.read_text()) if meta_file.exists() else {}
+        shard = ([json.loads(line) for line in shard_file.read_text().splitlines() if line.strip()]
+                 if shard_file.exists() else [])
+        if rc != 0 or res.get('error') or len(shard) != a.requests:
+            errors.append(f"{p['proc_id']}: rc={rc} error={res.get('error')} rows={len(shard)}")
         elif res.get('clock') != 'clock_gettime(CLOCK_MONOTONIC)':
             errors.append(f"{p['proc_id']}: perf_counter is {res.get('clock')}, not a shared clock")
         records.append({'proc_id': p['proc_id'], 'core_mask_requested': p['mask'],
                         'pid': res.get('pid'), 'returncode': rc, 't_go_ns': t_go,
                         't_begin_ns': None, 'clock': res.get('clock'),
+                        'cpus_allowed': res.get('cpus_allowed'), 'runtime': res.get('runtime'),
                         'runtime_library': res.get('runtime_library'),
                         'runtime_version': res.get('runtime_version')})
-        for r in res.get('rows', []):
+        for r in shard:
             r = dict(r)
-            r['proc_id'] = r.pop('context_id')
+            r[id_key] = r.pop('context_id')
             rows.append(r)
     if errors:
         raise SystemExit(f'FAIL: python execution errors {errors} — see {workdir}')
@@ -451,7 +467,7 @@ def main():
     p.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--core-mask', help=argparse.SUPPRESS)
     p.add_argument('--ctx-id', help=argparse.SUPPRESS)
-    p.add_argument('--rows-out', help=argparse.SUPPRESS)
+    p.add_argument('--shard-dir', help=argparse.SUPPRESS)
     a = p.parse_args()
     if a.worker or not a.reanalyze:
         import benchmark  # provenance helpers + tolerance defaults (imports NumPy)

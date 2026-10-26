@@ -27,6 +27,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [STREAM co-run pre-registration](docs/preregistration-stream-corun.md) ·
 [STREAM co-run](docs/results-stream-corun.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
+[multicontext `--processes` pre-registration](docs/preregistration-multicontext-processes.md) ·
 [KWS slice design](docs/design-wake-word-slice.md) ·
 [workload research suite](docs/design-workload-suite.md) ·
 [KWS baseline](docs/results-kws-baseline.md) ·

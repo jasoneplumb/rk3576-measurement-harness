@@ -141,7 +141,11 @@ with two processes.
    same-core ResNet50 control stays at ~48 rps either way, so that ceiling
    is not GIL-bound. GIL hold/release was not measured directly. "Shared
    interpreter" is the varied factor, and the GIL is its most likely
-   component.
+   component. **Qualified for ResNet50 by #25 (2026-10-26 section below):**
+   pinned to the A72 cluster, thread mode reaches 63–67 rps, ×1.37–1.40 over
+   the control and within ~3% of processes. The 55 rps comparison point was
+   #17's slow repeats, which fit A53 placement (#24). The tiny-CNN gap was not
+   re-measured.
 2. **Same-core requests serialize below Python (ResNet50).** With no Python
    at all, two processes requesting core 0 get 1.03–1.04× of one process,
    and each `rknn_run` takes 44.5 ms instead of 23.0 ms. That is
@@ -189,7 +193,9 @@ with two processes.
 A multi-process execution mode is needed to exploit both requested NPU
 cores from Python. Threads in one interpreter capture only a fraction of the
 separate-cores headroom this experiment shows. This is a requirement for
-future engine work, not something implemented here.
+future engine work, not something implemented here. (#25 implemented it as
+`multicontext_experiment.py --processes`. The section below measures how much
+it gains once placement is pinned.)
 
 ## NOT measured
 
@@ -223,3 +229,137 @@ uncommitted: `results_process_{vendor,python}_{small,resnet50}{,_repeat}/`
 matching `*_run.log` files. Running `--reanalyze` on all 8 result
 directories on the host (stdlib Python only) reproduced each board-written
 `analysis.json` byte-identically.
+
+## 2026-10-26: `multicontext_experiment.py --processes` validation (issue #25)
+
+Pre-registered in `docs/preregistration-multicontext-processes.md` (commit
+160ab4f, pushed before any measured run).
+
+**The run.** It ran unattended from 21:21:36Z to 21:31:47Z: 4 invocations.
+- **Modes:** two passes, each with one thread-mode and one processes-mode
+  invocation.
+- **Workload:** the ResNet50 5-arm matrix, 30 warm-up + 200 requests per
+  context, 3 repeats.
+- **Pinning:** everything pinned to the A72 cluster (CPUs 4–7). The parent and
+  all 42 worker processes were verified.
+
+Every invocation recorded `git_commit` 160ab4f with a clean tree. All 16,800
+requests were correct (max_abs_error as in #24), and every context mapped
+`/usr/lib/librknnrt.so` (2.3.2). All quantities are host-observed; call times
+are wall time, not NPU time.
+
+**The new mode reproduces #18 exactly. The surprise is thread mode: pinned to
+the A72 cluster, it is almost as good.**
+
+| Invocation | arm 1 (core 0) | arm 3 (cores 0+1) | arm 5 (control 0+0) | separate / control |
+|---|---|---|---|---|
+| p1 threads | 37.22 | 65.14 (63.48–66.83) | 47.61 (47.57–47.67) | **×1.368** |
+| p1 processes | 37.39 | 67.39 (66.97–68.00) | 48.17 (48.06–48.25) | **×1.399** |
+| p2 processes | 37.20 | 68.09 (67.85–68.36) | 48.07 (47.99–48.16) | **×1.416** |
+| p2 threads | 37.44 | 66.47 (62.99–67.04) | 47.51 (47.49–47.62) | **×1.399** |
+| #18 python processes (unpinned) | 37.4 / 37.3 | 68.0 / 68.2 | 48.0 / 48.1 | ×1.417 / ×1.416 |
+| #17 threads (unpinned) | 36.95 / 29.83 | 55.10 / 55.05 | 47.65 / 48.35 | ×1.156 / ×1.139 |
+
+Throughput is median requests/s over 3 repeats, with the per-repeat range in
+parentheses. #17's and #18's rows are recomputed from their recorded
+`analysis.json`; #18's are its union-window figures, as here.
+
+### Predictions
+
+| | Rule (pre-registered) | Pass 1 | Pass 2 | Result |
+|---|---|---|---|---|
+| P1 | processes separate/control in [1.32, 1.52] (#18 ± 0.10) | 1.399 | 1.416 | **PASS** |
+| P2 | processes − threads ≥ 0.15 | +0.031 | +0.017 | **FAIL** |
+| P3 | threads in [1.05, 1.25] (reproduces #17) | 1.368 | 1.399 | **FAIL** |
+| P4 | slowest processes arm-3 repeat > fastest arm-5 repeat | 66.97 > 48.25 | 67.85 > 48.16 | **PASS** |
+| V | integrity (correctness, 4200 rows = 7 contexts × 200 × 3 repeats, clean tree, CPUs 4–7 for every process, CLOCK_MONOTONIC, runtime, protocol) | valid | valid | **PASS** |
+
+The registered validation rule ("P1, P2 and V pass") is **not met**: P2
+failed. The processes mode does what it was built to do. It reproduces #18's
+process-level result to within 0.02, and its repeats separate cleanly. What
+failed is the premise behind P2 and P3: under pinning, thread mode does not
+sit near #17's ceiling.
+
+### Interpretation
+
+1. **For ResNet50, #17's thread-mode ceiling was mostly placement, not the
+   interpreter.**
+   - **#17's repeats:** its thread-mode arm-3 repeats were bimodal: 55.1 /
+     63.7 / 55.0 and 63.0 / 55.0 / 54.5 rps.
+   - **Fast repeats:** the ~63 rps repeats match today's pinned thread mode
+     (62.99–67.04).
+   - **Slow repeats:** #17's arm-3 median p50 was 36.2 ms in invocation 1
+     (two of its three repeats at ~55 rps), against 28.8–29.9 ms pinned here.
+     That fits at least one context doing its host work on an A53, which #24
+     showed costs ~7.5 ms per call.
+   - **What pinning does:** it removes that mode, and thread mode reaches
+     ×1.37–1.40.
+   - **Not measured:** placement was not recorded in #17. This is the
+     consistent reading, not an attribution; follow-up #44 tests it.
+2. **A small interpreter effect remains.** Pinned, processes beat threads in
+   arm 3 by 2.4–3.5% in each pass (67.4 vs 65.1, 68.1 vs 66.5 rps).
+   - **Spread:** thread mode's arm-3 repeats spread wider (63.0–67.0 vs
+     67.0–68.4).
+   - **Control:** in the same-core control, processes are ~1% faster (48.1–48.2
+     vs 47.5–47.6). The same-core ceiling is set below Python, as #18 found.
+3. **The other arms are unchanged by the mode:** single context ~37.2–37.4
+   rps, dual mask ~41 rps, cores symmetric (×1.00–1.01).
+4. **#18 interpretation 1 is qualified, not reversed.** For ResNet50, process
+   isolation is worth ~3% once placement is pinned, not the 55 → 68 rps #18
+   inferred from an unpinned thread baseline. The tiny-CNN gap (~1050 vs
+   ~1620 rps) is host-work-bound, where the interpreter matters most, and was
+   not re-measured.
+5. **Engine guidance:**
+   - Thread mode stays the default, for comparability with the recorded
+     baselines.
+   - Either mode should be pinned (`--cpus`) for any comparison that cares
+     about host-side call time.
+   - `--processes` remains the mode with one interpreter per context and the
+     cleanest repeat-to-repeat separation.
+
+### Smoke and disclosures
+
+- **Pre-registration erratum:** the pre-registration's V rule text said "1400
+  rows", omitting the 3 repeats. The registered analysis code required 4200,
+  and the run was evaluated against it unchanged. The erratum is marked in the
+  pre-registration.
+
+- **Smoke (not data, commit ce85216):** 20 requests × 1 repeat. It gave
+  ×1.387 (processes) and ×1.011 (threads). The 20-request window understated
+  thread mode badly. Nothing was changed after the smoke; P1–P4 and V were
+  drafted before it.
+- **Keeper and audio:** one keeper ssh session spanned the run. The user audio
+  units were stopped before the start and restored after it.
+- **Status check:** one status ssh came at 21:35:30Z, after the run ended at
+  21:31:47Z.
+- **No invocation failed; nothing was re-run.**
+
+### Coverage — NOT measured
+
+- Device-side core execution or timestamps; the accepted core mask (G0):
+  **NOT measured**.
+- NPU execution time on the device: **NOT measured**.
+- Per-request CPU placement in the engine: not recorded. Placement was set
+  (`--cpus 4-7`) and verified per process, not traced per request.
+- GIL hold/release: not measured. Unpinned behaviour of either mode: not
+  re-measured (#44).
+- Energy, power and thermal state: NOT measured.
+
+### Provenance
+
+- **Code:** branch `feature/multicontext-processes` at 160ab4f on the board
+  (git bundle), tracked tree clean for all 4 invocations.
+- **Board:** the same boot as #24 and #20 (2026-10-26 19:41:43). Governors
+  uncontrolled.
+- **Model and runtime:** ResNet50 `0f754bf5…df120` (input `e912d821…a394c`,
+  reference `d1ea19f0…c405e`, atol 0.06, rtol 0). librknnrt 2.3.2
+  `d31fc19c…738e8`.
+- **Evidence:** gitignored, pulled to the host.
+  - `results_board_multicontext_modes_runs/p<pass>_<mode>/`: `run.json`
+    (schema multicontext-0.2, with execution mode, per-execution worker
+    records and CPU affinity), `requests.jsonl` and `analysis.json`. Processes
+    mode also has `logs/` with each worker's shard, `worker.json` and stdout.
+  - `results_board_multicontext_modes/`: progress log, audio-daemon
+    snapshots, the smoke, and `report.json`.
+- **Analysis:** `scripts/multicontext_modes_analyze.py` (stdlib).
+  `multicontext_experiment.py --reanalyze` is mode-agnostic.

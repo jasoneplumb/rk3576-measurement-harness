@@ -128,7 +128,10 @@ bimodal (below), so **these ratios are not the finding**.
    and the GIL. **Follow-up (#18):** with one process per context, separate
    cores reach ~68 rps (Python processes) and ~78 rps (vendor C binary,
    `rknn_run` only), so the shared interpreter was the main limit here; see
-   `docs/results-process-parallelism.md`.
+   `docs/results-process-parallelism.md`. **Qualified by #25:** pinned to the
+   A72 cluster, thread mode reaches ~65–66 rps here. For ResNet50, most of
+   this gap was placement (#24), not the interpreter; see that document's
+   2026-10-26 section.
 3. **Two-context pipelining also helps on one core.** Arm 5's ~20.8 ms
    between completions is shorter than one context's ~26.8 ms call, so at
    least ~6 ms per call is work that overlaps with another context's device
