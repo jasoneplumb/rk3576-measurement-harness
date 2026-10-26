@@ -5,7 +5,7 @@
 ![container](https://img.shields.io/badge/container-ubuntu%2022.04%20amd64-lightgrey)
 ![python](https://img.shields.io/badge/python-3.10-blue)
 
-Focus: a fully labeled measurement-coverage report with explicit uncertainty, and synchronous per-call latency. **Not** a hardware performance claim. Scope covered so far: a deterministic tiny CNN baseline, NPU multi-context and process-level concurrency characterization, and the keyword-spotting (KWS) streaming vertical slice (Stages 0–5: model → corpus accuracy → on-board MFCC → streaming → live microphone → whole-device energy at boundary 3).
+Focus: a fully labeled measurement-coverage report with explicit uncertainty, and synchronous per-call latency. **Not** a hardware performance claim. Scope covered so far: a deterministic tiny CNN baseline, NPU multi-context and process-level concurrency characterization, and the keyword-spotting (KWS) streaming vertical slice (Stages 0–6: model → corpus accuracy → on-board MFCC → streaming → live microphone → whole-device energy at boundary 3 → duty cycling: power-state residency and latency).
 
 Changes per release: [CHANGELOG.md](CHANGELOG.md).
 
@@ -33,6 +33,8 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [KWS Stage 4b live capture](docs/results-kws-stage4b.md) ·
 [KWS Stage 5 pre-registration](docs/preregistration-kws-stage5.md) ·
 [KWS Stage 5 energy](docs/results-kws-stage5.md) ·
+[KWS Stage 6 pre-registration](docs/preregistration-kws-stage6.md) ·
+[KWS Stage 6 duty cycling](docs/results-kws-stage6.md) ·
 project conventions and acceptance gates in [CLAUDE.md](CLAUDE.md).
 
 ## Host Phase A: run on x86_64 Linux with Docker or Podman
