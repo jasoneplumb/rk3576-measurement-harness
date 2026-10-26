@@ -14,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
+from engine import outputs_from, single_output
+
 SCHEMA_VERSION = '1.3'  # 1.3 adds cpus_requested/allowed, cpufreq_pre/post, optional per-call placement
 STAGES = ('preprocess_us', 'inference_us', 'postprocess_us', 'total_us')
 # Single source of truth for default tolerances; reference_oracle.py imports
@@ -176,8 +178,13 @@ class OrtBackend:
         o.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.session=ort.InferenceSession(path,sess_options=o,providers=['CPUExecutionProvider'])
         self.input_name=self.session.get_inputs()[0].name  # 'input' (small CNN), 'data' (ResNet50)
+        self.output_names=[o.name for o in self.session.get_outputs()]
     def infer(self,x):
-        return self.session.run(None, {self.input_name:x})[0]
+        """The output of a single-output model (raises for several: never outputs[0] silently)."""
+        return single_output(self.session.run(None, {self.input_name:x}))
+    def infer_all(self,x):
+        """Every output, in the session's order, with name and shape (engine.OutputTensor)."""
+        return outputs_from(self.session.run(None, {self.input_name:x}), self.output_names)
     def close(self): pass
 
 
@@ -215,10 +222,16 @@ class RknnBackend:
                     break
         except Exception:
             pass
-    def infer(self,x):
+    def _run(self,x):
         result=self.rt.inference(inputs=[x], data_format=['nchw'])
         if result is None: raise RuntimeError('RKNN inference returned None')
-        return result[0]
+        return result
+    def infer(self,x):
+        """The output of a single-output model (raises for several: never outputs[0] silently)."""
+        return single_output(self._run(x))
+    def infer_all(self,x):
+        """Every output, in the runtime's order, with shape; RKNNLite exposes no output names."""
+        return outputs_from(self._run(x))
     def close(self): self.rt.release()
 
 

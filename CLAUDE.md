@@ -8,7 +8,9 @@ coverage and uncertainty — **not** performance optimization.
 
 - Python-first; C++ backend extension point is the `OrtBackend`/`RknnBackend`
   class interface in `scripts/benchmark.py` (constructor takes model path;
-  `infer(x) -> ndarray`; `close()`).
+  `infer(x) -> ndarray` for single-output models, which raises on several;
+  `infer_all(x)` -> every output in order with shape; `close()`). The engine
+  interface around it is `docs/design-engine-interface.md` (`scripts/engine.py`).
 - All host execution happens inside the pinned Ubuntu 22.04 `linux/amd64`
   container (`make build`). Never benchmark on bare macOS.
 - Pinned dependencies only (`requirements.txt`); version bumps are deliberate commits.
