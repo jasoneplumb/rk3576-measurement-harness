@@ -67,11 +67,11 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmark import (OrtBackend, RknnBackend, git_provenance, host_provenance, loadavg, percentiles,
-                       resolved_packages, sha)
+from benchmark import (OrtBackend, RknnBackend, cpufreq_snapshot, git_provenance, host_provenance, loadavg,
+                       parse_cpu_list, percentiles, pin, resolved_packages, sha)
 from fp16_output_stage import softmax
 from mfcc import SAMPLE_RATE, MfccFrontEnd, waveform
-from pipeline_eval import MFCC_SOURCE, STAGE2, cpufreq_snapshot, cpus_allowed, parse_cpu_list
+from pipeline_eval import MFCC_SOURCE, STAGE2
 from residency import delta as residency_delta, snapshot as residency_snapshot
 from stream_eval import (HOP, PARAMS, RING_CAPACITY, STREAMS_JSON, TIMED, WARMUP, WINDOW, RingBuffer,
                          detector_from, latency_summary, ledger, rate_per_hour, read_segments, score_ledger,
@@ -515,17 +515,6 @@ def mixer_state(card):
                               timeout=10).stdout
     except (OSError, subprocess.SubprocessError) as e:
         return f'unavailable: {e}'
-
-
-def pin(a):
-    requested = None
-    if a.cpus:
-        requested = parse_cpu_list(a.cpus)
-        os.sched_setaffinity(0, requested)        # before any runtime or child starts
-    allowed = cpus_allowed()
-    if requested is not None and allowed != requested:
-        raise SystemExit(f'FAIL: process may run on cpus {allowed}, requested {requested}')
-    return requested, allowed
 
 
 def warm_up(front, backend, calls):

@@ -42,11 +42,11 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmark import (OrtBackend, RknnBackend, git_provenance, host_provenance, loadavg, percentiles,
-                       resolved_packages, sha)
+from benchmark import (OrtBackend, RknnBackend, cpufreq_snapshot, git_provenance, host_provenance, loadavg,
+                       percentiles, pin, resolved_packages, sha)
 from fp16_output_stage import softmax
 from mfcc import SAMPLE_RATE, MfccFrontEnd, waveform
-from pipeline_eval import MFCC_SOURCE, STAGE2, cpufreq_snapshot, cpus_allowed, parse_cpu_list
+from pipeline_eval import MFCC_SOURCE, STAGE2
 from prepare_kws import LABELS
 
 WINDOW = SAMPLE_RATE                    # the model's one-second input
@@ -671,13 +671,7 @@ def run_stream(path, front, backend, params, warm):
 
 
 def run(a):
-    requested = None
-    if a.cpus:
-        requested = parse_cpu_list(a.cpus)
-        os.sched_setaffinity(0, requested)        # before the runtime starts its threads
-    allowed = cpus_allowed()
-    if requested is not None and allowed != requested:
-        raise SystemExit(f'FAIL: process may run on cpus {allowed}, requested {requested}')
+    requested, allowed = pin(a)                   # before the runtime starts its threads
     streams = json.loads(STREAMS_JSON.read_text())
     want = streams['streams'][a.stream]['wav_sha256']
     if sha(a.wav) != want:

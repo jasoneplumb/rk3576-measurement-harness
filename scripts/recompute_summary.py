@@ -8,8 +8,10 @@ summary faithfully reflects would otherwise pass: every stage time numeric,
 finite and >= 0; each (run, iteration) unique and each run's iterations exactly
 0..iterations-1; the runs in the samples, in run_reports and 0..repeats-1 all
 the same set; no row with correct=true but finite or shape_ok false (the rule
-benchmark.evaluate() applies); and repeats >= --min-repeats (G4 asks for three
-independent runs). Samples with correct=false are recorded evidence, not a
+benchmark.evaluate() applies); repeats >= --min-repeats (G4 asks for three
+independent runs); and, where a summary declares per-call placement (schema
+1.3), that every row carries it and every recorded CPU lies inside the
+verified cpus_allowed. Samples with correct=false are recorded evidence, not a
 verifier failure: the check is that the summary tells the truth about them.
 Structural problems are reported, never raised.
 
@@ -136,6 +138,38 @@ def check_samples(where, rows, summary, min_repeats):
     return out, unsound
 
 
+PLACEMENT_FIELDS = tuple(f'{k}_{when}' for when in ('before', 'after')
+                         for k in ('cpu', 'cpu_khz', 'ddr_hz', 'npu_hz'))
+
+
+def is_count(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def check_placement(where, rows, summary):
+    """Schema 1.3 per-call placement (#24), checked only where the summary
+    declares it (older summaries have no such fields): every row carries the
+    eight fields as non-negative integers or null (procfs/sysfs absent), and
+    every recorded CPU lies inside the verified Cpus_allowed_list, so the
+    affinity the summary claims held for every call it bracketed."""
+    if not summary.get('placement_recorded'):
+        return []
+    out = []
+    allowed = summary.get('cpus_allowed')
+    allowed = set(allowed) if isinstance(allowed, list) else None
+    for r in rows:
+        tag = f"{where} run {r.get('run')} iteration {r.get('iteration')}"
+        for f in PLACEMENT_FIELDS:
+            if f not in r:
+                out.append(f'{tag}: placement_recorded but {f} missing')
+            elif r[f] is not None and not is_count(r[f]):
+                out.append(f'{tag} {f}: not a non-negative integer ({r[f]!r})')
+        for f in ('cpu_before', 'cpu_after'):
+            if allowed is not None and is_count(r.get(f)) and r[f] not in allowed:
+                out.append(f'{tag} {f}: cpu {r[f]} outside cpus_allowed {sorted(allowed)}')
+    return out
+
+
 def verify(results_dir, min_repeats=3):
     """Returns (ok, mismatches) for every *_samples.jsonl/*_summary.json pair."""
     d = Path(results_dir)
@@ -156,6 +190,7 @@ def verify(results_dir, min_repeats=3):
         found, unsound = check_samples(where, rows, summary, min_repeats)
         mismatches += found
         rows = [r for r in rows if isinstance(r, dict) and 'run' in r]
+        mismatches += check_placement(where, rows, summary)
 
         expected_rows = summary['iterations'] * summary['repeats']
         if len(rows) != expected_rows:

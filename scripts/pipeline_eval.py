@@ -34,8 +34,8 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmark import (OrtBackend, RknnBackend, evaluate, git_provenance, host_provenance, loadavg,
-                       percentiles, resolved_packages, sha)
+from benchmark import (OrtBackend, RknnBackend, cpufreq_snapshot, cpus_allowed, evaluate, git_provenance,
+                       host_provenance, loadavg, parse_cpu_list, percentiles, resolved_packages, sha)
 from mfcc import WINDOW_SAMPLES, MfccFrontEnd, decode_wav, mel_weight_matrix, waveform
 
 KWS_CORPUS = Path('artifacts/kws_corpus')
@@ -76,20 +76,6 @@ def select_subset(n, k=SUBSET_SIZE, seed=SUBSET_SEED):
     if not 0 < k <= n:
         raise ValueError(f'need 0 < k <= n, got k={k}, n={n}')
     return sorted(int(i) for i in np.random.RandomState(seed).choice(n, size=k, replace=False))
-
-
-def parse_cpu_list(text):
-    """Kernel cpu-list format ('0-3,6') -> sorted list of cpu ids."""
-    cpus = set()
-    for part in text.strip().split(','):
-        if not part:
-            continue
-        lo, _, hi = part.partition('-')
-        lo, hi = int(lo), int(hi or lo)
-        if hi < lo:
-            raise ValueError(f'bad cpu range {part!r}')
-        cpus.update(range(lo, hi + 1))
-    return sorted(cpus)
 
 
 def derive_feature_tolerance(tf32, tf64, derivation, int8_scale):
@@ -220,29 +206,6 @@ def load_wavs(rows, wav_dir):
 def check(path, want, what):
     if sha(path) != want:
         raise SystemExit(f'FAIL: {path} does not match the {what} SHA256 {want}')
-
-
-def read_text(path):
-    try:
-        return Path(path).read_text().strip()
-    except OSError:
-        return None
-
-
-def cpufreq_snapshot():
-    """Governor and current frequency of every cpufreq policy (Linux sysfs,
-    readable without root); empty where absent (macOS, most containers)."""
-    base = Path('/sys/devices/system/cpu/cpufreq')
-    return {p.name: {'cpus': read_text(p / 'related_cpus'), 'governor': read_text(p / 'scaling_governor'),
-                     'cur_khz': read_text(p / 'scaling_cur_freq')}
-            for p in sorted(base.glob('policy*'))} if base.exists() else {}
-
-
-def cpus_allowed():
-    for line in (read_text('/proc/self/status') or '').splitlines():
-        if line.startswith('Cpus_allowed_list:'):
-            return parse_cpu_list(line.split(':', 1)[1])
-    return None
 
 
 # --- modes -------------------------------------------------------------------
