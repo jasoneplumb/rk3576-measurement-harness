@@ -1,0 +1,267 @@
+"""Engine interface v0.1 conformance (#14, docs/design-engine-interface.md):
+all-outputs behaviour on both backends, clock-namespace and request-state
+semantics, and artifact validation of real engine output (and of tampered
+copies, which must be caught)."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+import benchmark  # noqa: E402
+import engine  # noqa: E402
+from multicontext_experiment import analyze  # noqa: E402
+from test_multicontext_modes import FAKE_RKNNLITE, REQUESTS, WARMUP  # noqa: E402
+
+
+def onnx_model(path, n_outputs):
+    """A float (1, 4) -> n outputs graph: y0 = x, y1 = -x."""
+    import onnx
+    from onnx import TensorProto, helper
+    ops = [helper.make_node('Identity', ['x'], ['y0']), helper.make_node('Neg', ['x'], ['y1'])][:n_outputs]
+    graph = helper.make_graph(ops, 'g', [helper.make_tensor_value_info('x', TensorProto.FLOAT, [1, 4])],
+                              [helper.make_tensor_value_info(f'y{i}', TensorProto.FLOAT, [1, 4])
+                               for i in range(n_outputs)])
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)], ir_version=8), str(path))
+    return str(path)
+
+
+class FakeRuntime:
+    """Installs a fake rknnlite.api whose inference returns n outputs."""
+    def __init__(self, n_outputs):
+        self.n = n_outputs
+
+    def __enter__(self):
+        n = self.n
+
+        class RKNNLite:
+            NPU_CORE_AUTO, NPU_CORE_0, NPU_CORE_1, NPU_CORE_0_1 = 0, 1, 2, 3
+            def load_rknn(self, path): return 0
+            def init_runtime(self, core_mask=None): return 0
+            def inference(self, inputs, data_format=None):
+                return [np.full((1, 2 + i), i, np.float32) for i in range(n)]
+            def release(self): pass
+        api = types.ModuleType('rknnlite.api')
+        api.RKNNLite = RKNNLite
+        pkg = types.ModuleType('rknnlite')
+        pkg.api = api
+        self.saved = {k: sys.modules.get(k) for k in ('rknnlite', 'rknnlite.api')}
+        sys.modules.update({'rknnlite': pkg, 'rknnlite.api': api})
+        return self
+
+    def __exit__(self, *exc):
+        for k, v in self.saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+X = np.arange(4, dtype=np.float32).reshape(1, 4)
+
+
+class AllOutputsOrt(unittest.TestCase):
+    def test_every_output_in_order_with_name_and_shape(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = benchmark.OrtBackend(onnx_model(Path(d) / 'two.onnx', 2))
+            outs = b.infer_all(X)
+        self.assertEqual([(o.index, o.name, o.shape, o.dtype) for o in outs],
+                         [(0, 'y0', (1, 4), 'float32'), (1, 'y1', (1, 4), 'float32')])
+        np.testing.assert_array_equal(outs[0].data, X)
+        np.testing.assert_array_equal(outs[1].data, -X)
+
+    def test_infer_refuses_a_multi_output_model(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = benchmark.OrtBackend(onnx_model(Path(d) / 'two.onnx', 2))
+            with self.assertRaises(engine.MultipleOutputsError):
+                b.infer(X)
+
+    def test_single_output_infer_is_the_whole_output_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = benchmark.OrtBackend(onnx_model(Path(d) / 'one.onnx', 1))
+            y, outs = b.infer(X), b.infer_all(X)
+        self.assertEqual(len(outs), 1)
+        np.testing.assert_array_equal(y, outs[0].data)
+
+
+class AllOutputsRknn(unittest.TestCase):
+    def test_every_output_in_order_with_shape_names_unexposed(self):
+        with tempfile.TemporaryDirectory() as d, FakeRuntime(3):
+            (Path(d) / 'm.rknn').write_bytes(b'x')
+            b = benchmark.RknnBackend(str(Path(d) / 'm.rknn'))
+            outs = b.infer_all(np.zeros((1, 3, 4, 4), np.float32))
+            with self.assertRaises(engine.MultipleOutputsError):
+                b.infer(np.zeros((1, 3, 4, 4), np.float32))
+        self.assertEqual([(o.index, o.name, o.shape) for o in outs],
+                         [(0, None, (1, 2)), (1, None, (1, 3)), (2, None, (1, 4))])
+
+    def test_single_output(self):
+        with tempfile.TemporaryDirectory() as d, FakeRuntime(1):
+            (Path(d) / 'm.rknn').write_bytes(b'x')
+            b = benchmark.RknnBackend(str(Path(d) / 'm.rknn'))
+            self.assertEqual(b.infer(np.zeros((1, 3, 4, 4), np.float32)).shape, (1, 2))
+
+
+class Clocks(unittest.TestCase):
+    def test_no_cross_domain_arithmetic(self):
+        a, b = engine.Stamp('engine', 2000), engine.Stamp('engine', 500)
+        self.assertEqual(a - b, 1500)
+        with self.assertRaises(engine.CrossDomainError):
+            a - engine.Stamp('ort_profiler', 500, 'us')
+        with self.assertRaises(engine.CrossDomainError):
+            a - engine.Stamp('engine', 500, 'us')              # same name, other unit: still refused
+
+    def test_engine_clock_is_the_perf_counter(self):
+        c = engine.engine_clock()
+        self.assertEqual(c['implementation'], time.get_clock_info('perf_counter').implementation)
+        self.assertEqual((c['namespace'], c['unit'], c['fields']), ('engine', 'ns', ['t_submit_ns', 't_complete_ns']))
+        t0 = engine.engine_now()
+        self.assertGreaterEqual(engine.engine_now() - t0, 0)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux clock')
+    def test_linux_engine_clock_is_clock_monotonic(self):
+        self.assertEqual(engine.engine_clock()['implementation'], 'clock_gettime(CLOCK_MONOTONIC)')
+
+
+class StatesAndCapabilities(unittest.TestCase):
+    def test_lifecycle(self):
+        s = 'created'
+        for nxt in ('prepared', 'submitted', 'completed', 'collected'):
+            s = engine.advance(s, nxt)
+        for illegal in (('created', 'completed'), ('submitted', 'cancelled'), ('collected', 'error'),
+                        ('error', 'created')):
+            with self.assertRaises(ValueError):
+                engine.advance(*illegal)
+        self.assertTrue(all(t not in engine.TRANSITIONS for t in engine.TERMINAL))
+
+    def test_status_kept_apart(self):
+        self.assertEqual(engine.capability('core_mask', '0')['status'], 'unknown')
+        self.assertEqual(engine.capability('core_mask', '0', None)['status'], 'rejected')
+        self.assertEqual(engine.capability('cpus', [4, 5], [4, 5])['status'], 'accepted')
+        self.assertEqual(engine.capability('cpus', None)['status'], 'not_requested')
+        self.assertIsNone(engine.capability('core_mask', '0')['accepted'])   # unknown is never a value
+
+
+@unittest.skipUnless(hasattr(os, 'sched_getaffinity'), 'needs Linux')
+class Artifacts(unittest.TestCase):
+    """check_run_dir on real engine output, and on copies tampered one way each."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        d = Path(cls.tmp.name)
+        (d / 'fake' / 'rknnlite').mkdir(parents=True)
+        (d / 'fake' / 'rknnlite' / '__init__.py').write_text('')
+        (d / 'fake' / 'rknnlite' / 'api.py').write_text(FAKE_RKNNLITE)
+        (d / 'model.rknn').write_bytes(b'not a model')
+        np.save(d / 'x.npy', np.zeros((1, 3, 4, 4), np.float32))
+        np.save(d / 'ref.npy', np.zeros((1, 4), np.float32))
+        cls.out = d / 'run'
+        # a clean git state is part of conformance; the test checkout may be dirty, so the
+        # engine's own git fields are overwritten below to isolate what this suite checks
+        subprocess.run([sys.executable, str(ROOT / 'scripts' / 'multicontext_experiment.py'),
+                        '--model', str(d / 'model.rknn'), '--input', str(d / 'x.npy'),
+                        '--reference', str(d / 'ref.npy'), '--requests', str(REQUESTS), '--warmup', str(WARMUP),
+                        '--repeats', '2', '--out', str(cls.out)],
+                       check=True, capture_output=True, env={**os.environ, 'PYTHONPATH': str(d / 'fake')},
+                       timeout=300)
+        run = json.loads((cls.out / 'run.json').read_text())
+        run.update(git_commit='0' * 40, git_dirty=False)
+        (cls.out / 'run.json').write_text(json.dumps(run))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def problems(self, mutate=None):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / 'run'
+            shutil.copytree(self.out, d)
+            if mutate:
+                run = json.loads((d / 'run.json').read_text())
+                rows = [json.loads(line) for line in (d / 'requests.jsonl').read_text().splitlines()]
+                analysis = json.loads((d / 'analysis.json').read_text())
+                mutate(run, rows, analysis)
+                (d / 'run.json').write_text(json.dumps(run))
+                (d / 'requests.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+                (d / 'analysis.json').write_text(json.dumps(analysis))
+            return engine.check_run_dir(d, analyze)
+
+    def assertCaught(self, mutate, expect):
+        found = self.problems(mutate)
+        self.assertTrue(any(expect in m for m in found), found)
+
+    def test_engine_output_conforms(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_completion_before_submit(self):
+        def m(run, rows, an):
+            rows[3]['t_complete_ns'] = rows[3]['t_submit_ns'] - 1
+        self.assertCaught(m, 't_complete_ns < t_submit_ns')
+
+    def test_latency_not_from_its_timestamps(self):
+        def m(run, rows, an):
+            rows[3]['latency_us'] += 5.0
+        self.assertCaught(m, 'latency_us')
+
+    def test_duplicated_request(self):
+        def m(run, rows, an):
+            rows[2]['seq'] = rows[1]['seq']
+        self.assertCaught(m, 'seq not exactly')
+
+    def test_missing_context(self):
+        def m(run, rows, an):
+            rows[:] = [r for r in rows if not (r['arm'] == 'arm3_core0_core1' and r['context_id'].startswith('ctx1'))]
+        self.assertCaught(m, 'contexts, 2 requested')
+
+    def test_undeclared_timestamp_field(self):
+        def m(run, rows, an):
+            rows[0]['backend_t_start_us'] = 12
+        self.assertCaught(m, 'backend_t_start_us not declared')
+
+    def test_declared_backend_field_passes(self):
+        def m(run, rows, an):
+            run['clocks'] = {'engine': engine.engine_clock(),
+                             'backend': {'namespace': 'ort_profiler', 'unit': 'us', 'sync': 'unsynchronized',
+                                         'fields': ['backend_t_start_us']}}
+            for r in rows:
+                r['backend_t_start_us'] = 12
+        self.assertEqual(self.problems(m), [])
+
+    def test_field_in_two_namespaces(self):
+        def m(run, rows, an):
+            run['clocks'] = {'engine': engine.engine_clock(),
+                             'backend': {'namespace': 'x', 'unit': 'ns', 'sync': 'unsynchronized',
+                                         'fields': ['t_submit_ns']}}
+        self.assertCaught(m, 'field t_submit_ns declared in')
+
+    def test_analysis_not_reproducible(self):
+        def m(run, rows, an):
+            an['per_arm']['arm1_core0']['median_throughput_rps'] += 1
+        self.assertCaught(m, 'not reproducible')
+
+    def test_dirty_tree_and_coverage(self):
+        def m(run, rows, an):
+            run['git_dirty'] = True
+            run['coverage'] = {'request_latency': 'host wall time'}
+        found = self.problems(m)
+        self.assertTrue(any('git_dirty' in x for x in found) and any('coverage map' in x for x in found), found)
+
+    def test_correct_without_finite(self):
+        def m(run, rows, an):
+            rows[0]['finite'] = False
+        self.assertCaught(m, 'correct=true but finite/shape_ok')
+
+
+if __name__ == '__main__':
+    unittest.main()
