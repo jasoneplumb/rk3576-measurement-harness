@@ -48,7 +48,7 @@ PROBE_DELAY_S = 1.5                     # STREAM's threads exist from its first 
 CN_LEAD_S = 3.0                         # background STREAM start -> measured NPU start
 CS_LEAD_S = 8.0                         # background benchmark start -> first measured STREAM (> load + warm-up)
 REGISTERED = {'stream_n': 3, 'vendor_n': 3, 'vendor_loops': 200, 'bench_args': [],
-              'cs_bg_args': ['--iterations', '2400', '--repeats', '1']}
+              'cs_bg_args': ['--iterations', '2800', '--repeats', '1']}
 SMOKE = {'stream_n': 1, 'vendor_n': 1, 'vendor_loops': 50,
          'bench_args': ['--warmup', '5', '--iterations', '20', '--repeats', '1'],
          'cs_bg_args': ['--iterations', '900', '--repeats', '1']}
@@ -248,40 +248,54 @@ def run_arm(a):
     if a.arm in ('V', 'CV'):
         rec['vendor_binary'] = binary_identity(a.vendor, a.vendor_provenance)
     rec['loadavg_pre'], rec['cpufreq_pre'], rec['thermal_pre'] = benchmark.loadavg(), benchmark.cpufreq_snapshot(), thermal()
-    pre = snapshot()
-    if a.arm == 'S':
-        rec['stream'] = [stream_invocation(a.stream, d / f'stream_{i}.txt') for i in range(cfg['stream_n'])]
-    elif a.arm == 'N':
-        c = bench_child(a, d, 'bench', cfg['bench_args'])
+    pre, fg = snapshot(), {}
+
+    def foreground(work):
+        """The arm's measured work, bracketed by its own residency snapshots
+        (the arm-level pair also spans leads and background tails)."""
+        fg['pre'] = snapshot()
+        out = work()
+        fg['post'] = snapshot()
+        return out
+
+    def finished(c):
         c.wait()
-        rec['bench'] = c.record()
+        return c.record()
+
+    def streams():
+        return [stream_invocation(a.stream, d / f'stream_{i}.txt') for i in range(cfg['stream_n'])]
+
+    def vendors():
+        return [vendor_invocation(a, d / f'vendor_{i}', cfg['vendor_loops']) for i in range(cfg['vendor_n'])]
+
+    if a.arm == 'S':
+        rec['stream'] = foreground(streams)
+    elif a.arm == 'N':
+        rec['bench'] = foreground(lambda: finished(bench_child(a, d, 'bench', cfg['bench_args'])))
     elif a.arm == 'V':
-        rec['vendor'] = [vendor_invocation(a, d / f'vendor_{i}', cfg['vendor_loops']) for i in range(cfg['vendor_n'])]
+        rec['vendor'] = foreground(vendors)
     elif a.arm == 'CS':
         bg = bench_child(a, d, 'bench_bg', cfg['cs_bg_args'])
         time.sleep(CS_LEAD_S)
-        rec['stream'] = [stream_invocation(a.stream, d / f'stream_{i}.txt') for i in range(cfg['stream_n'])]
-        bg.wait()
-        rec['background_bench'] = bg.record()
+        rec['stream'] = foreground(streams)
+        rec['background_bench'] = finished(bg)
     else:                                                       # CN, CV: STREAM in the background
         loop = StreamLoop(a.stream, d)
         loop.start()
         time.sleep(CN_LEAD_S)
         try:
             if a.arm == 'CN':
-                c = bench_child(a, d, 'bench', cfg['bench_args'])
-                c.wait()
-                rec['bench'] = c.record()
+                rec['bench'] = foreground(lambda: finished(bench_child(a, d, 'bench', cfg['bench_args'])))
             else:
-                rec['vendor'] = [vendor_invocation(a, d / f'vendor_{i}', cfg['vendor_loops'])
-                                 for i in range(cfg['vendor_n'])]
+                rec['vendor'] = foreground(vendors)
         finally:
             loop.stop()
         rec['background_stream'] = loop.invocations
     post = snapshot()
     rec.update({'thermal_post': thermal(), 'cpufreq_post': benchmark.cpufreq_snapshot(),
                 'loadavg_post': benchmark.loadavg(), 'utc_end': datetime.now(timezone.utc).isoformat(),
-                'residency_delta': delta(pre, post), **benchmark.git_provenance(),
+                'residency_delta': delta(pre, post),
+                'foreground_residency_delta': delta(fg['pre'], fg['post']), **benchmark.git_provenance(),
                 'host': benchmark.host_provenance(), 'script_sha256': benchmark.sha(__file__),
                 'model_sha256': benchmark.sha(a.model), 'input_sha256': benchmark.sha(a.input),
                 'reference_sha256': benchmark.sha(a.reference),
@@ -393,7 +407,8 @@ def dvfs_shares(rows):
 
 
 def a72_max_share(arm):
-    khz = arm['residency_delta']['cpufreq'].get('policy4', {}).get('khz', {})
+    """M3: the A72 policy's share of the measured foreground at its maximum."""
+    khz = arm['foreground_residency_delta']['cpufreq'].get('policy4', {}).get('khz', {})
     return (khz.get(A72_MAX_KHZ) or {}).get('share')
 
 
@@ -403,11 +418,14 @@ def ratio(a, b):
 
 def summarize_arm(d, arm):
     """Per-arm quantities the predictions and the report use."""
+    fg_dmc = arm['foreground_residency_delta']['devfreq'].get('dmc', {}).get('hz', {})
     out = {'arm': arm['arm'], 'overlap': overlap_check(arm, d), 'thermal_pre': arm['thermal_pre'],
            'thermal_post': arm['thermal_post'], 'a72_max_share': a72_max_share(arm),
            'dmc_hz_share': {k: v['share'] for k, v in arm['residency_delta']['devfreq'].get('dmc', {})
                             .get('hz', {}).items()},
-           'elapsed_s': arm['residency_delta']['elapsed_s']}
+           'dmc_hz_share_foreground': {k: v['share'] for k, v in fg_dmc.items()},
+           'elapsed_s': arm['residency_delta']['elapsed_s'],
+           'foreground_s': arm['foreground_residency_delta']['elapsed_s']}
     if 'stream' in arm:
         out['stream'] = {k: {'avg_rate_mbs': stream_rates(arm, k), 'best_rate_mbs': stream_rates(arm, k, 'best_rate_mbs')}
                          for k in KERNELS}
