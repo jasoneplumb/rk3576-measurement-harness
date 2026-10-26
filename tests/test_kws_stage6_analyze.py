@@ -148,6 +148,13 @@ class Predictions(unittest.TestCase):
         self.assertEqual(out['P7_a72_idle_entries_fall']['result'], 'FAIL')
         self.assertIn('evidence missing', out['P7_a72_idle_entries_fall']['per_pass']['1']['detail'])
 
+    def test_zero_baseline_fails_instead_of_raising(self):
+        runs = good_pass(1)
+        runs[0]['evaluator_voluntary_ctxt_per_s'] = 0.0                       # A0 recorded no wakeups
+        out = evaluate(runs, {})
+        self.assertEqual(out['P3_evaluator_wakeups']['result'], 'FAIL')
+        self.assertIn('ZeroDivisionError', out['P3_evaluator_wakeups']['per_pass']['1']['detail'])
+
 
 class W(unittest.TestCase):
     @staticmethod

@@ -184,7 +184,7 @@ def evaluate(runs, w_summaries):
         for p in passes:
             try:
                 ok, detail = fn(p)
-            except (KeyError, TypeError) as e:
+            except (KeyError, TypeError, ZeroDivisionError) as e:   # e.g. A0 with no evaluator wakeups
                 ok, detail = False, f'evidence missing: {e!r}'
             res[str(p)] = {'pass': bool(ok), 'detail': detail}
         out[name] = {'per_pass': res, 'result': 'PASS' if all(v['pass'] for v in res.values()) else 'FAIL'}
