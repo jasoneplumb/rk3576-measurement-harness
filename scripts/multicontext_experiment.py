@@ -184,6 +184,8 @@ def analyze(all_rows, config):
             'all_correct': all(m['all_correct'] for m in reps),
         }
     t = {a: by_arm[a]['median_throughput_rps'] for a in by_arm}
+    if config.get('backend') == 'ort':
+        return ort_analysis(all_rows, config, by_arm, t)
     base = t.get('arm1_core0')
     def ratio(arm):
         v = t.get(arm)
@@ -194,8 +196,6 @@ def analyze(all_rows, config):
         'scaling_1ctx_dual_mask_vs_1ctx': ratio('arm4_core0_1'),
         'core1_vs_core0': ratio('arm2_core1'),
     }
-    if config.get('backend') == 'ort':
-        return ort_analysis(all_rows, config, by_arm, t)
     return {
         'per_arm': by_arm,
         'comparisons': comparisons,
@@ -380,7 +380,9 @@ def main():
            'cpus_requested': cpus_requested, 'cpus_allowed': cpus_allowed,
            'executions': executions if a.processes else None,
            'coverage': {
-               'request_latency': 'host wall time, submit..complete per request',
+               'request_latency': ('host wall time, submit..complete per request'
+                                   + ('; includes ORT profiler bookkeeping (--backend-timestamps), so not a '
+                                      'timing baseline' if a.backend_timestamps else '')),
                'host_observed_overlap': 'derived from host request intervals',
                **({'device_core_execution': 'NOT observed', 'accepted_core_mask': 'NOT exposed by runtime (G0)',
                    'backend_timestamps': 'NOT available (RKNNLite exposes none)'} if a.backend == 'rknn' else
