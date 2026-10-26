@@ -18,7 +18,20 @@ cores; 4 one ctx requesting both cores; 5 control: two ctx on the SAME core
 (distinguishes host concurrency from device concurrency). Arm order is
 randomized per repeat with a recorded seed.
 
-Outputs in --out: run.json, requests.jsonl, analysis.json. analysis.json is
+Execution modes (#25), recorded as configuration.execution_mode:
+- threads (default, the mode of the recorded #13/#17 baselines): one worker
+  thread per context in this interpreter;
+- processes (--processes): one Python process per context, each with its
+  own interpreter and RKNNLite context, warmed up, then released together
+  by a stdin barrier (process_parallel_experiment.run_python_execution, the
+  #18 engine). Each process writes a requests.jsonl shard; the parent merges
+  them into the same requests.jsonl, so analysis is mode-agnostic. All
+  processes' perf_counter_ns must be CLOCK_MONOTONIC (one host namespace).
+--cpus pins this process (and every worker it starts) before any context
+loads, verified via Cpus_allowed_list.
+
+Outputs in --out: run.json, requests.jsonl, analysis.json (processes mode
+also logs/ with each worker's shard, identity and stdout). analysis.json is
 reproducible from requests.jsonl via --reanalyze.
 """
 import argparse
@@ -42,6 +55,7 @@ ARMS = {
     'arm4_core0_1': ['0_1'],
     'arm5_core0_core0_control': ['0', '0'],
 }
+IDENTITY = ('runtime', 'runtime_version', 'runtime_library')   # must be uniform across contexts
 
 
 def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out):
@@ -160,6 +174,46 @@ def analyze(all_rows, config):
     }
 
 
+def run_thread_execution(a, masks, x, ref):
+    """One arm execution in this interpreter: a context per mask, warmed up
+    in turn, then one worker thread each behind a barrier. Returns (rows,
+    backend identity)."""
+    backends = [benchmark.RknnBackend(a.model, m) for m in masks]
+    b0 = backends[0]
+    identity = {k: getattr(b0, k, None) for k in IDENTITY}
+    try:
+        for b in backends:
+            for _ in range(a.warmup):
+                b.infer(x)
+        barrier = threading.Barrier(len(backends))
+        results = {}
+        threads = [threading.Thread(
+            target=worker,
+            args=(f'ctx{i}_core{m}', b, x, ref, a.requests, a.atol, a.rtol, barrier, results))
+            for i, (b, m) in enumerate(zip(backends, masks))]
+        for th in threads: th.start()
+        for th in threads: th.join()
+    finally:
+        for b in backends: b.close()
+    errors = {c: v['error'] for c, v in results.items() if v['error']}
+    if errors or len(results) != len(backends):
+        raise RuntimeError(f'worker errors {errors or "(missing worker results)"}')
+    return [r for v in results.values() for r in v['rows']], identity
+
+
+def run_process_execution(a, masks, workdir, cpus):
+    """One arm execution with a process per context (the #18 engine; its
+    workers run worker() above). Every worker must have inherited the
+    verified affinity cpus (None: not requested). Returns (rows, process
+    records)."""
+    from process_parallel_experiment import run_python_execution
+    records, rows = run_python_execution(a, masks, workdir, a.timeout, ctx_prefix='ctx', id_key='context_id')
+    stray = {r['proc_id']: r['cpus_allowed'] for r in records if cpus is not None and r['cpus_allowed'] != cpus}
+    if stray:
+        raise RuntimeError(f'worker affinity {stray} differs from the requested {cpus}')
+    return rows, records
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--model', default='artifacts/small_cnn_rk3576.rknn')
@@ -174,6 +228,10 @@ def main():
     p.add_argument('--rtol', type=float, default=benchmark.RKNN_DEFAULT_RTOL)
     p.add_argument('--reanalyze', action='store_true',
                    help='recompute analysis.json from existing requests.jsonl in --out')
+    p.add_argument('--processes', action='store_true',
+                   help='one Python process per context (#25); default: one thread per context')
+    p.add_argument('--cpus', help='CPU affinity for this process and its workers (kernel cpu-list), verified')
+    p.add_argument('--timeout', type=float, default=600, help='processes mode: per arm execution, seconds')
     a = p.parse_args()
     out = Path(a.out)
 
@@ -184,55 +242,43 @@ def main():
         print(json.dumps(analyze(rows, config)['comparisons'], indent=2))
         return
 
+    cpus_requested, cpus_allowed = benchmark.pin(a)     # before any context or worker starts
     out.mkdir(parents=True, exist_ok=True)
+    mode = 'processes' if a.processes else 'threads'
     x = np.load(a.input, allow_pickle=False).astype(np.float32)
     ref = np.asarray(np.load(a.reference, allow_pickle=False), dtype=np.float32).reshape(-1)
     config = {'arms': list(ARMS), 'arm_masks': ARMS, 'requests_per_context': a.requests,
               'warmup_per_context': a.warmup, 'repeats': a.repeats, 'seed': a.seed,
-              'atol': a.atol, 'rtol': a.rtol}
+              'atol': a.atol, 'rtol': a.rtol, 'execution_mode': mode}
     rng = random.Random(a.seed)
-    all_rows = []
-    order_log = []
-    backend_identity = None
+    all_rows, order_log, executions = [], [], []
+    identities = set()
     load_pre = benchmark.loadavg()
     for repeat in range(a.repeats):
         order = list(ARMS)
         rng.shuffle(order)
         order_log.append(order)
         for arm in order:
-            masks = ARMS[arm]
-            backends = [benchmark.RknnBackend(a.model, m) for m in masks]
-            if backend_identity is None:
-                b0 = backends[0]
-                backend_identity = {'runtime': b0.runtime,
-                                    'runtime_version': b0.runtime_version,
-                                    'runtime_library': getattr(b0, 'runtime_library', None)}
             try:
-                for b in backends:
-                    for _ in range(a.warmup):
-                        b.infer(x)
-                barrier = threading.Barrier(len(backends))
-                results = {}
-                threads = [threading.Thread(
-                    target=worker,
-                    args=(f'ctx{i}_core{m}', b, x, ref, a.requests, a.atol, a.rtol, barrier, results))
-                    for i, (b, m) in enumerate(zip(backends, masks))]
-                for th in threads: th.start()
-                for th in threads: th.join()
-            finally:
-                for b in backends: b.close()
-            errors = {c: v['error'] for c, v in results.items() if v['error']}
-            if errors or len(results) != len(backends):
-                raise SystemExit(f'FAIL: {arm} repeat {repeat}: worker errors '
-                                 f'{errors or "(missing worker results)"} — experiment aborted, '
+                if a.processes:
+                    rows, records = run_process_execution(a, ARMS[arm], out / 'logs' / f'r{repeat}_{arm}',
+                                                          cpus_requested)
+                    executions.append({'arm': arm, 'repeat': repeat, 'processes': records})
+                    identities |= {json.dumps({k: r[k] for k in IDENTITY}, sort_keys=True) for r in records}
+                else:
+                    rows, identity = run_thread_execution(a, ARMS[arm], x, ref)
+                    identities.add(json.dumps(identity, sort_keys=True))
+            except (RuntimeError, SystemExit) as e:
+                raise SystemExit(f'FAIL: {arm} repeat {repeat}: {e} — experiment aborted, '
                                  'partial evidence not written')
-            for v in results.values():
-                for r in v['rows']:
-                    all_rows.append({'arm': arm, 'repeat': repeat, **r})
-            print(f'repeat {repeat} {arm}: done')
+            all_rows += [{'arm': arm, 'repeat': repeat, **r} for r in rows]
+            print(f'repeat {repeat} {arm}: done', flush=True)
     load_post = benchmark.loadavg()
+    if len(identities) != 1:
+        raise SystemExit(f'FAIL: loaded runtime not uniform across contexts: {sorted(identities)}')
+    backend_identity = json.loads(identities.pop())
 
-    run = {'schema_version': 'multicontext-0.1',
+    run = {'schema_version': 'multicontext-0.2',  # 0.2: execution_mode, executions, cpus
            'utc': datetime.now(timezone.utc).isoformat(),
            'run_id': uuid.uuid4().hex,
            **benchmark.git_provenance(),
@@ -248,12 +294,15 @@ def main():
            'clock_info': str(time.get_clock_info('perf_counter')),
            'arm_order_per_repeat': order_log,
            'configuration': config,
+           'cpus_requested': cpus_requested, 'cpus_allowed': cpus_allowed,
+           'executions': executions if a.processes else None,
            'coverage': {
                'request_latency': 'host wall time, submit..complete per request',
                'host_observed_overlap': 'derived from host request intervals',
                'device_core_execution': 'NOT observed',
                'accepted_core_mask': 'NOT exposed by runtime (G0)',
-               'gil_serialization': 'NOT independently measured'},
+               'gil_serialization': ('not applicable: one interpreter per context' if a.processes
+                                     else 'NOT independently measured')},
            'notes': [
                'core masks are REQUESTED values; the runtime may substitute '
                'silently and exposes no accepted-mask query (G0)',
