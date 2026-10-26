@@ -530,11 +530,13 @@ def pin(a):
 
 def warm_up(front, backend, calls):
     """Discarded inference calls on seeded noise features, the same in a live
-    run and in its offline recomputation."""
+    run, its offline recomputation, and Stage 6's W trials; returns the
+    features."""
     noise = np.random.RandomState(WARMUP_SEED).randint(-3000, 3000, WINDOW).astype(np.int16)
     x = front.features(waveform(noise))
     for _ in range(calls):
         backend.infer(x)
+    return x
 
 
 class Pipeline:
