@@ -177,10 +177,9 @@ def analyze(all_rows, config):
 def run_thread_execution(a, masks, x, ref):
     """One arm execution in this interpreter: a context per mask, warmed up
     in turn, then one worker thread each behind a barrier. Returns (rows,
-    backend identity)."""
+    the identity of every context)."""
     backends = [benchmark.RknnBackend(a.model, m) for m in masks]
-    b0 = backends[0]
-    identity = {k: getattr(b0, k, None) for k in IDENTITY}
+    identities = [{k: getattr(b, k, None) for k in IDENTITY} for b in backends]
     try:
         for b in backends:
             for _ in range(a.warmup):
@@ -198,7 +197,7 @@ def run_thread_execution(a, masks, x, ref):
     errors = {c: v['error'] for c, v in results.items() if v['error']}
     if errors or len(results) != len(backends):
         raise RuntimeError(f'worker errors {errors or "(missing worker results)"}')
-    return [r for v in results.values() for r in v['rows']], identity
+    return [r for v in results.values() for r in v['rows']], identities
 
 
 def run_process_execution(a, masks, workdir, cpus):
@@ -266,8 +265,8 @@ def main():
                     executions.append({'arm': arm, 'repeat': repeat, 'processes': records})
                     identities |= {json.dumps({k: r[k] for k in IDENTITY}, sort_keys=True) for r in records}
                 else:
-                    rows, identity = run_thread_execution(a, ARMS[arm], x, ref)
-                    identities.add(json.dumps(identity, sort_keys=True))
+                    rows, ids = run_thread_execution(a, ARMS[arm], x, ref)
+                    identities |= {json.dumps(i, sort_keys=True) for i in ids}
             except (RuntimeError, SystemExit) as e:
                 raise SystemExit(f'FAIL: {arm} repeat {repeat}: {e} — experiment aborted, '
                                  'partial evidence not written')

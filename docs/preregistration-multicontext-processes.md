@@ -115,6 +115,14 @@ Missing evidence is a FAIL.
 
 The rules are implemented in `scripts/multicontext_modes_analyze.py`.
 
+> **Erratum (added 2026-10-26, after the run, at review of PR #45).** The
+> row count in V above is wrong as written. "1400 rows per invocation
+> (7 contexts × 200)" omits the 3 repeats. The registered implementation,
+> `multicontext_modes_analyze.py` committed with this file, requires
+> 7 × 200 × 3 = **4200** rows, consistent with the protocol line. The run was
+> evaluated against that code, unchanged. No rule changed; only this sentence
+> was wrong.
+
 ## Interpretation (fixed now)
 
 - **The engine is validated** when P1, P2 and V pass. #25 then closes. The

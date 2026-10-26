@@ -272,7 +272,7 @@ parentheses. #17's and #18's rows are recomputed from their recorded
 | P2 | processes − threads ≥ 0.15 | +0.031 | +0.017 | **FAIL** |
 | P3 | threads in [1.05, 1.25] (reproduces #17) | 1.368 | 1.399 | **FAIL** |
 | P4 | slowest processes arm-3 repeat > fastest arm-5 repeat | 66.97 > 48.25 | 67.85 > 48.16 | **PASS** |
-| V | integrity (correctness, 1400 rows, clean tree, CPUs 4–7 for every process, CLOCK_MONOTONIC, runtime, protocol) | valid | valid | **PASS** |
+| V | integrity (correctness, 4200 rows = 7 contexts × 200 × 3 repeats, clean tree, CPUs 4–7 for every process, CLOCK_MONOTONIC, runtime, protocol) | valid | valid | **PASS** |
 
 The registered validation rule ("P1, P2 and V pass") is **not met**: P2
 failed. The processes mode does what it was built to do. It reproduces #18's
@@ -318,6 +318,11 @@ sit near #17's ceiling.
      cleanest repeat-to-repeat separation.
 
 ### Smoke and disclosures
+
+- **Pre-registration erratum:** the pre-registration's V rule text said "1400
+  rows", omitting the 3 repeats. The registered analysis code required 4200,
+  and the run was evaluated against it unchanged. The erratum is marked in the
+  pre-registration.
 
 - **Smoke (not data, commit ce85216):** 20 requests × 1 repeat. It gave
   ×1.387 (processes) and ×1.011 (threads). The 20-request window understated
