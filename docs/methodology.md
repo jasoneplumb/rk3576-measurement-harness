@@ -44,8 +44,14 @@ timed region. Trace/span IDs are generated outside timed intervals.
 
 - **Directly measured:** stage wall times above; output correctness vs. reference.
 - **Derived:** summary percentiles, cross-run median range.
-- **Unobserved:** NPU execution time, memory bandwidth, power, thermal state —
-  all explicitly marked `NOT measured` in the summary `coverage` map.
+- **Unobserved:** NPU execution time, power, thermal state — all explicitly
+  marked `NOT measured` in the summary `coverage` map.
+- **Memory bandwidth:** a plain benchmark run still records it as
+  `NOT measured`. The STREAM co-run experiment (`docs/results-stream-corun.md`)
+  measures **STREAM-reported CPU-side bandwidth + co-run interaction**: the
+  degradation of an unmodified STREAM run on the A72 cluster and of the NPU
+  workload when they share the memory system. The NPU's own bandwidth demand
+  stays NOT measured.
 - **Unsupported:** cross-device confidence intervals; hardware counters.
 
 ## Known uncertainty sources
