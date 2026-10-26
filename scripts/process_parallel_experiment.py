@@ -232,6 +232,17 @@ def parse_vendor_output(lines):
     return t_begin, measured, avg
 
 
+def cpus_allowed_list(pid):
+    """A running process's Cpus_allowed_list (kernel cpu-list text), or None."""
+    try:
+        for line in Path(f'/proc/{pid}/status').read_text().splitlines():
+            if line.startswith('Cpus_allowed_list:'):
+                return line.split(':', 1)[1].strip()
+    except OSError:
+        pass
+    return None
+
+
 def mapped_runtime_path(pid):
     """Path of the librknnrt actually mapped by a running process (hashed
     later, off the line-timestamping thread)."""
@@ -257,9 +268,11 @@ def _reader(proc, sink, on_line=None):
             on_line(text)
 
 
-def run_vendor_execution(binary, model, masks, loops, workdir, lib_dir, timeout):
+def run_vendor_execution(binary, model, masks, loops, workdir, lib_dir, timeout, cpus=None):
     """Launch one rknn_benchmark process per requested mask simultaneously;
-    returns (process records, event rows). Aborts loudly on any failure."""
+    returns (process records, event rows). Aborts loudly on any failure.
+    cpus (optional): CPU affinity applied in the child before exec; each
+    record carries the process's Cpus_allowed_list read during its loop."""
     env = dict(os.environ)
     if lib_dir:
         # Debian ships a second librknnrt in /lib/aarch64-linux-gnu that the
@@ -275,13 +288,15 @@ def run_vendor_execution(binary, model, masks, loops, workdir, lib_dir, timeout)
     for p in procs:  # spawn back-to-back: the shell-barrier equivalent for a binary we cannot pause
         p['t_spawn_ns'] = time.perf_counter_ns()
         p['popen'] = subprocess.Popen(p['cmd'], cwd=p['cwd'], env=env, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                      stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                      preexec_fn=(lambda: os.sched_setaffinity(0, cpus)) if cpus else None)
     for p in procs:
         pid = p['popen'].pid
 
         def grab(text, p=p, pid=pid):
             if text.strip() == 'Begin perf ...':
                 p['runtime_path'] = mapped_runtime_path(pid)
+                p['cpus_allowed'] = cpus_allowed_list(pid)
         p['thread'] = threading.Thread(target=_reader, args=(p['popen'], p['lines'], grab))
         p['thread'].start()
     records, rows, errors = [], [], []
@@ -302,6 +317,8 @@ def run_vendor_execution(binary, model, masks, loops, workdir, lib_dir, timeout)
                         'vendor_core_mask_arg': VENDOR_MASK[p['mask']], 'pid': p['popen'].pid,
                         'returncode': rc, 't_spawn_ns': p['t_spawn_ns'], 't_begin_ns': t_begin,
                         'runtime_library': file_identity(p.get('runtime_path')),
+                        'cpus_requested': sorted(cpus) if cpus else None,
+                        'cpus_allowed_list': p.get('cpus_allowed'),
                         'vendor_self_reported': avg, 'cmd': p['cmd'][2:]})
         rows += [{'proc_id': p['proc_id'], **r} for r in measured]
     if errors:

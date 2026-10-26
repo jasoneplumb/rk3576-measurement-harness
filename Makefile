@@ -36,7 +36,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -216,6 +216,9 @@ kws-stage4b-analyze: ## Issue #3 Stage 4b: integrity, clock mapping, latency, vs
 
 rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2) for the board -> artifacts/
 	./scripts/build_rknn_benchmark.sh
+
+stream-build: ## Issue #20: build the unmodified STREAM 5.10 (OpenMP) for the board -> artifacts/stream
+	./scripts/build_stream.sh
 
 clean:
 	rm -rf artifacts results results_repeat results_kws_host results_kws_logits_host results_kws_stage2_host_* results_kws_stage3_host* results_kws_stage4_* conversion_logs

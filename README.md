@@ -24,6 +24,8 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [multicontext: ResNet50](docs/results-multicontext-resnet50.md) ·
 [ResNet50 bimodality pre-registration](docs/preregistration-resnet50-bimodality.md) ·
 [ResNet50 bimodality](docs/results-resnet50-bimodality.md) ·
+[STREAM co-run pre-registration](docs/preregistration-stream-corun.md) ·
+[STREAM co-run](docs/results-stream-corun.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
 [KWS slice design](docs/design-wake-word-slice.md) ·
 [workload research suite](docs/design-workload-suite.md) ·
@@ -71,6 +73,7 @@ make kws-host              # ORT host gate for the KWS model -> results_kws_host
 make kws-logits            # Stage 1 (after make kws): softmax-stripped DS-CNN, logits reference + tolerance, RKNN
 make kws-logits-host       # Stage 1 host gate: ORT logits vs stored reference logits -> results_kws_logits_host/
 make rknn-benchmark        # unmodified vendor rknn_benchmark v2.3.2 for the board (arm64 container, #18)
+make stream-build          # unmodified STREAM 5.10 (OpenMP) for the board (arm64 container, #20)
 make capture-build         # ea_capture: edge-audio submodule + ES8388 ALSA adapter for the board (arm64 container, #3 Stage 4b)
 ```
 
