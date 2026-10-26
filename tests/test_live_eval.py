@@ -1,10 +1,14 @@
 """KWS Stage 4b live acquisition (issue #3): the capture record stream and its
 C layout, the window schedule on the capture clock, the detector across gaps,
 loss accounting against announced events, the capture-to-host clock fit, the
-frame level, and the played-back reference alignment."""
+frame level, and the played-back reference alignment. Stage 6: the burst
+reader, the sample capture instant, and burst invariance of the windows."""
 import io
+import json
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,9 +17,10 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import numpy as np
 
 from live_eval import (FLAG_CLIPPED, FLAG_DISCONTINUITY, FLAG_NO_ANCHOR, FRAME, RECORD, REC_EVENT, REC_FRAME,
-                       align_playback, alignment_accepted, by_frequency, clock_fit, compare_playback, detector_step,
-                       due_windows, exactness, level_dbfs, loss_accounting, map_segments, over_hop_episodes,
-                       parse_record, records, replay, xcorr_lag)
+                       WINDOWS, Pipeline, align_playback, alignment_accepted, burst_records, burst_summary,
+                       by_frequency, capture_instant_ns, capture_loop, clock_fit, compare_playback, compare_windows,
+                       detector_step, due_windows, exactness, level_dbfs, loss_accounting, map_segments,
+                       over_hop_episodes, parse_record, recompute_windows, records, replay, split_records, xcorr_lag)
 from stream_eval import HOP, WINDOW, Detector
 
 PARAMS = {'smoothing_windows': 2, 'threshold': 0.8, 'refractory_samples': 32000}
@@ -295,6 +300,148 @@ class PlaybackComparison(unittest.TestCase):
     def test_refuses_unpaired_ledgers(self):
         with self.assertRaises(ValueError):
             compare_playback(self.events([1, 2]), [], self.events([1]), [])
+
+
+# --- Stage 6 ----------------------------------------------------------------------
+
+def stream_bytes(n_frames, seed=5):
+    """n contiguous frames of pseudo-random audio, as ea_capture writes them."""
+    rng = np.random.RandomState(seed)
+    return b''.join(frame_bytes(k * FRAME, t_acq=10_000 + k, samples=rng.randint(-2000, 2000, FRAME))
+                    for k in range(n_frames))
+
+
+class FakeFront:
+    def features(self, wav):
+        w = np.asarray(wav, np.float64)
+        return np.array([w.sum(), w.max(), w.min(), np.abs(w).mean()], np.float32)
+
+
+class FakeBackend:
+    """Deterministic logits from the features: a stand-in for the NPU, which
+    Stage 4b showed returns bit-identical logits for identical input."""
+    def infer(self, feats):
+        f = np.asarray(feats, np.float64)
+        return np.array([np.sin(f[0] * (k + 1)) * 4 for k in range(12)], np.float32)
+
+
+class SplitRecords(unittest.TestCase):
+    def test_complete_records_and_tail(self):
+        buf = frame_bytes(0) + event_bytes(1, 320, 1) + frame_bytes(320)
+        recs, rest = split_records(buf[:-10])                 # the second frame is cut short
+        self.assertEqual([r['type'] for r, _ in recs], ['frame', 'event'])
+        self.assertEqual(len(rest), len(frame_bytes(320)) - 10)
+        recs, rest = split_records(rest + buf[-10:])
+        self.assertEqual((recs[0][0]['index'], rest), (320, b''))
+        self.assertEqual(split_records(b'')[0], [])
+
+
+class BurstRecords(unittest.TestCase):
+    def test_drains_on_the_monotonic_grid(self):
+        """Fake clock, sleep, and read: deadlines at t0 + k * burst; a late
+        drain is followed by an immediate one, and the grid does not shift."""
+        t = {'now': 0}
+        slept = []
+
+        def clock():
+            return t['now']
+
+        def sleep(s):
+            slept.append(round(s * 1e9))
+            t['now'] += round(s * 1e9)
+        a, b = frame_bytes(0), frame_bytes(320)
+        script = [[a, BlockingIOError], [BlockingIOError], [b[:30], BlockingIOError], [b[30:], b'']]
+
+        def read(fd, n):
+            item = script[0].pop(0)
+            if not script[0]:
+                script.pop(0)
+            if item is BlockingIOError:
+                raise BlockingIOError
+            if item == b[:30]:
+                t['now'] += 250                              # this drain overruns the next deadline
+            return item
+        out = list(burst_records(0, 100, clock=clock, sleep=sleep, read=read))
+        self.assertEqual([(r['index'], r['burst']) for r, _ in out], [(0, 1), (320, 4)])
+        self.assertEqual(slept, [100, 100, 100])             # deadlines 100, 200, 300; the 4th is late
+        self.assertEqual(out[1][0]['t_read_ns'], 550)
+
+    def test_real_pipe_and_torn_tail(self):
+        r, w = os.pipe()
+        os.write(w, stream_bytes(3))
+        os.close(w)
+        os.set_blocking(r, False)
+        got = [rec['index'] for rec, _ in burst_records(r, 1_000_000, sleep=lambda s: None)]
+        os.close(r)
+        self.assertEqual(got, [0, 320, 640])
+        r, w = os.pipe()
+        os.write(w, frame_bytes(0)[:100])
+        os.close(w)
+        os.set_blocking(r, False)
+        with self.assertRaises(EOFError):
+            list(burst_records(r, 1_000_000, sleep=lambda s: None))
+        os.close(r)
+
+
+class CaptureInstant(unittest.TestCase):
+    def test_from_driver_position_and_timestamp(self):
+        r = {'t_hw_ns': 1_000_000_000, 'hw_pos': 16000 + 3200}
+        self.assertEqual(capture_instant_ns(r, 16000), 800_000_000)   # 3200 samples = 200 ms before t_hw
+        self.assertIsNone(capture_instant_ns({'t_hw_ns': 5, 'hw_pos': 0}, 16000))   # WAV source
+        self.assertIsNone(capture_instant_ns({'t_hw_ns': 0, 'hw_pos': 20000}, 16000))
+
+
+class BurstInvariance(unittest.TestCase):
+    """The decisive property of Stage 6's compute burst: the same record
+    stream read continuously or in bursts yields the same windows, logits,
+    states, and decisions; only evaluation instants move."""
+
+    @staticmethod
+    def run_loop(data, burst_ms):
+        r, w = os.pipe()
+        os.write(w, data)
+        os.close(w)
+
+        class Proc:
+            stdout = os.fdopen(r, 'rb', buffering=0)
+        with tempfile.TemporaryDirectory() as d:
+            capture_loop(Proc, Path(d), Pipeline(FakeFront(), FakeBackend(), PARAMS), burst_ms=burst_ms)
+            rows = [json.loads(x) for x in (Path(d) / WINDOWS).read_text().splitlines()]
+        Proc.stdout.close()
+        return rows
+
+    def test_continuous_equals_burst(self):
+        data = stream_bytes(80)                               # 1.6 s: windows end at 16000..25600
+        cont, burst = self.run_loop(data, 0), self.run_loop(data, 1)
+        keys = ('end_sample', 'peak', 'logits', 'score', 'class', 'state', 'decision')
+        self.assertEqual(len(cont), 16)
+        self.assertEqual([{k: x[k] for k in keys} for x in cont], [{k: x[k] for k in keys} for x in burst])
+        self.assertTrue(all(x['burst'] is None for x in cont))
+        self.assertTrue(all(x['burst'] >= 1 for x in burst))
+        self.assertIsNotNone(cont[0]['sample_to_decision_us'])   # frame_bytes carries a driver pair
+
+    def test_recompute_reproduces_the_online_windows(self):
+        data = stream_bytes(80)
+        online = self.run_loop(data, 1)
+        recs, _ = split_records(data)
+        frames_ = [r for r, _ in recs]
+        pcm = np.concatenate([s for _, s in recs])
+        offline = recompute_windows(frames_, pcm, Pipeline(FakeFront(), FakeBackend(), PARAMS))
+        c = compare_windows(online, offline)
+        self.assertTrue(c['schedule_identical'] and c['logits_bit_identical'] and c['states_identical']
+                        and c['decisions_identical'])
+        offline[3]['logits'][0] += 1e-6
+        c = compare_windows(online, offline)
+        self.assertFalse(c['logits_bit_identical'])
+        self.assertEqual((c['windows_with_different_logits'], c['first_different_end_sample']),
+                         (1, online[3]['end_sample']))
+
+
+class BurstSummary(unittest.TestCase):
+    def test_grouping(self):
+        s = burst_summary([{'burst': b} for b in (1, 1, 1, 2, 3, 3)])
+        self.assertEqual(s, {'bursts': 3, 'windows_per_burst': {'median': 2.0, 'min': 1, 'max': 3}})
+        self.assertIsNone(burst_summary([{'burst': None}]))
 
 
 if __name__ == '__main__':
