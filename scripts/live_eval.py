@@ -35,8 +35,27 @@ publishes the block (see t_hw, reported separately).
                   alsa) or by digital injection (--source wav).
   --mode analyze  integrity, clock mapping, latency, and the comparisons with
                   Stage 4, from the raw records only.
+  --mode recompute  (Stage 6) every window of a saved run evaluated again,
+                  offline and continuously, from the run's delivered audio:
+                  logits compared bit for bit, decisions replayed.
+
+Stage 6 (duty cycling, docs/preregistration-kws-stage6.md) adds two knobs and
+one latency. --burst-ms T makes the evaluator sleep on an absolute
+CLOCK_MONOTONIC schedule and drain the pipe every T ms instead of reading
+each frame as it arrives; records are still handled one at a time in
+capture order, so every window sees exactly the samples it would have seen
+continuously, and only its evaluation instant moves. --period/--buffer
+(above) set the ALSA period, i.e. how often the driver wakes the capture
+thread. Sample-to-decision latency, per window ending at capture sample e:
+t_decision - t_capture(e), where t_capture(e) = t_hw - (hw_pos - e) / 16 kHz
+is when sample e was captured according to the driver's own (hardware
+position, timestamp) pair; unlike acq_to_decision_us it includes the time a
+sample waits in the DMA buffer before the driver publishes its period, which
+a long period lengthens. The nominal rate is used across the backlog (at
+most one buffer): +37 ppm over 1 s is 37 us.
 """
 import argparse
+import fcntl
 import json
 import os
 import struct
@@ -53,6 +72,7 @@ from benchmark import (OrtBackend, RknnBackend, git_provenance, host_provenance,
 from fp16_output_stage import softmax
 from mfcc import SAMPLE_RATE, MfccFrontEnd, waveform
 from pipeline_eval import MFCC_SOURCE, STAGE2, cpufreq_snapshot, cpus_allowed, parse_cpu_list
+from residency import delta as residency_delta, snapshot as residency_snapshot
 from stream_eval import (HOP, PARAMS, RING_CAPACITY, STREAMS_JSON, TIMED, WARMUP, WINDOW, RingBuffer,
                          detector_from, latency_summary, ledger, rate_per_hour, read_segments, score_ledger,
                          segments_csv, window_ends)
@@ -69,6 +89,10 @@ WARMUP_SEED = 7
 ALIGN_MIN_SCORE, ALIGN_MAX_DRIFT_PPM = 0.3, 1000.0   # registered for the played-back reference
 FRAMES, WINDOWS, EVENTS, RUN, PCM = 'frames.jsonl', 'windows.jsonl', 'events.jsonl', 'live_run.json', 'capture.wav'
 CAPTURE_META = 'capture_meta.json'
+FRAME_RECORD_BYTES = 56 + FRAME * 2
+BURST_PIPE_BYTES = 1 << 20                         # Linux's default pipe-max-size: ~30 s of frames
+F_SETPIPE_SZ = getattr(fcntl, 'F_SETPIPE_SZ', 1031)
+F_GETPIPE_SZ = getattr(fcntl, 'F_GETPIPE_SZ', 1032)
 
 assert RECORD.size == 56
 
@@ -119,6 +143,69 @@ def records(f):
                 raise EOFError('frame record without samples')
             samples = np.frombuffer(body, '<i2')
         yield r, samples
+
+
+def split_records(buf):
+    """Complete records at the front of a byte buffer -> ([(record, samples)],
+    the unconsumed tail). A frame record is complete only with its samples."""
+    out, pos = [], 0
+    while len(buf) - pos >= RECORD.size:
+        r = parse_record(buf[pos:pos + RECORD.size])
+        size = FRAME_RECORD_BYTES if r['type'] == 'frame' else RECORD.size
+        if len(buf) - pos < size:
+            break
+        samples = None
+        if r['type'] == 'frame':
+            samples = np.frombuffer(buf[pos + RECORD.size:pos + size], '<i2')
+        out.append((r, samples))
+        pos += size
+    return out, buf[pos:]
+
+
+def burst_records(fd, burst_ns, clock=time.monotonic_ns, sleep=time.sleep, read=os.read):
+    """Stage 6 burst evaluation: yields (record, samples) like records(), but
+    the pipe is drained only at t0 + k * burst_ns on CLOCK_MONOTONIC (k = 1,
+    2, ...). Between drains the evaluator sleeps; frames wait in the pipe
+    (and, if it fills, in edge-audio's bounded queue). Each record carries
+    the drain instant (t_read_ns) and the burst number k. A late drain does
+    not shift the schedule: the next deadline stays on the grid, and missed
+    deadlines are drained back to back. fd must be non-blocking."""
+    t0, k, buf = clock(), 0, b''
+    while True:
+        k += 1
+        wait = t0 + k * burst_ns - clock()
+        if wait > 0:
+            sleep(wait / 1e9)
+        eof = False
+        while True:
+            try:
+                chunk = read(fd, BURST_PIPE_BYTES)
+            except BlockingIOError:
+                break
+            if not chunk:
+                eof = True
+                break
+            buf += chunk
+        t_read = clock()
+        recs, buf = split_records(buf)
+        for r, samples in recs:
+            r['t_read_ns'], r['burst'] = t_read, k
+            yield r, samples
+        if eof:
+            if buf:
+                raise EOFError(f'record torn: {len(buf)} bytes left at end of stream')
+            return
+
+
+def capture_instant_ns(r, end):
+    """When capture sample `end` was captured, on CLOCK_MONOTONIC, from the
+    driver's (hardware position, timestamp) pair in the frame record that
+    completed it: t_hw - (hw_pos - end) / rate. None when the record holds no
+    hardware position (the WAV source records hw_pos = 0 and its scheduled
+    release as t_hw) or no timestamp (snd_pcm_status failed)."""
+    if not r['t_hw_ns'] or r['hw_pos'] < end:
+        return None
+    return r['t_hw_ns'] - (r['hw_pos'] - end) * 1_000_000_000 // SAMPLE_RATE
 
 
 def due_windows(segment_start, before, after, window=WINDOW, hop=HOP):
@@ -396,6 +483,24 @@ def capture_command(a, meta_path):
     return cmd
 
 
+def pipe_capacity(fd):
+    try:
+        return fcntl.fcntl(fd, F_GETPIPE_SZ)
+    except OSError:
+        return None
+
+
+def set_pipe_capacity(fd, nbytes):
+    """Linux: grows a pipe so a burst's frames fit without blocking the
+    writer. Returns what the kernel granted (a power-of-two number of pages,
+    capped by /proc/sys/fs/pipe-max-size for unprivileged processes)."""
+    try:
+        fcntl.fcntl(fd, F_SETPIPE_SZ, nbytes)
+    except OSError:
+        pass
+    return pipe_capacity(fd)
+
+
 def proc_cpus(pid):
     with open(f'/proc/{pid}/status') as f:
         for line in f:
@@ -421,6 +526,15 @@ def pin(a):
     if requested is not None and allowed != requested:
         raise SystemExit(f'FAIL: process may run on cpus {allowed}, requested {requested}')
     return requested, allowed
+
+
+def warm_up(front, backend, calls):
+    """Discarded inference calls on seeded noise features, the same in a live
+    run and in its offline recomputation."""
+    noise = np.random.RandomState(WARMUP_SEED).randint(-3000, 3000, WINDOW).astype(np.int16)
+    x = front.features(waveform(noise))
+    for _ in range(calls):
+        backend.infer(x)
 
 
 class Pipeline:
@@ -460,10 +574,18 @@ class Pipeline:
                 'total_us': (t5 - t0) / 1000, 't_decision_ns': t_decision}
 
 
-def capture_loop(proc, out, pipeline=None, save_pcm=None):
+def capture_loop(proc, out, pipeline=None, save_pcm=None, burst_ms=0):
     """Reads the capture stream to its end. Per frame: one row (no audio);
     with a pipeline, every window that becomes due on the capture clock is
-    evaluated as soon as its last frame arrives."""
+    evaluated as soon as its last frame has been read: on arrival, or, with
+    burst_ms (Stage 6), at the next burst drain. Either way records are
+    handled one at a time in capture order (push, then the windows that frame
+    completes), so a window's samples do not depend on the burst setting."""
+    if burst_ms:
+        os.set_blocking(proc.stdout.fileno(), False)
+        stream = burst_records(proc.stdout.fileno(), int(burst_ms * 1_000_000))
+    else:
+        stream = records(proc.stdout)
     frames_f = open(out / FRAMES, 'w')
     windows_f = open(out / WINDOWS, 'w') if pipeline else None
     pcm = None
@@ -474,8 +596,8 @@ def capture_loop(proc, out, pipeline=None, save_pcm=None):
         pcm.setframerate(SAMPLE_RATE)
     events, expect, segment_start, n_windows, n_frames = [], 0, 0, 0, 0
     try:
-        for r, samples in records(proc.stdout):
-            r['t_read_ns'] = time.monotonic_ns()
+        for r, samples in stream:
+            r.setdefault('t_read_ns', time.monotonic_ns())   # burst drains stamp their own
             if r['type'] == 'event':
                 events.append(r)
                 continue
@@ -488,9 +610,13 @@ def capture_loop(proc, out, pipeline=None, save_pcm=None):
                     if e != end:
                         raise SystemExit(f'FAIL: window {e} due at frame end {end}')
                     w = pipeline.window(e)
+                    t_cap = capture_instant_ns(r, e)
                     w.update({'window': n_windows, 't_acquire_ns': r['t_acquire_ns'],
                               'acq_to_decision_us': (w['t_decision_ns'] - r['t_acquire_ns']) / 1000,
-                              'queue_depth': r['depth'], 'backlog': r['backlog'], 'cpufreq_khz': cpufreq_khz()})
+                              't_capture_ns': t_cap, 'sample_to_decision_us':
+                                  None if t_cap is None else (w['t_decision_ns'] - t_cap) / 1000,
+                              'burst': r.get('burst'), 'queue_depth': r['depth'], 'backlog': r['backlog'],
+                              'cpufreq_khz': cpufreq_khz()})
                     windows_f.write(json.dumps(w) + '\n')
                     n_windows += 1
             r['level_dbfs'] = level_dbfs(samples)
@@ -529,20 +655,26 @@ def run(a):
             raise SystemExit('FAIL: the frozen parameters were tuned for another window or hop')
         front = MfccFrontEnd()
         backend = OrtBackend(a.model) if a.backend == 'ort' else RknnBackend(a.model, a.core_mask)
-        noise = np.random.RandomState(WARMUP_SEED).randint(-3000, 3000, WINDOW).astype(np.int16)
-        x = front.features(waveform(noise))
-        for _ in range(a.warmup):                 # discarded, before capture starts
-            backend.infer(x)
+        warm_up(front, backend, a.warmup)         # discarded, before capture starts
         pipeline = Pipeline(front, backend, params)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     mixer = mixer_state(a.mixer_card) if a.source == 'alsa' else None
     load_pre, freq_pre, start = loadavg(), cpufreq_snapshot(), datetime.now(timezone.utc).isoformat()
+    res_pre = residency_snapshot(pids=[os.getpid()])     # after warm-up, before capture starts
     proc = subprocess.Popen(capture_command(a, out / CAPTURE_META), stdout=subprocess.PIPE, bufsize=0)
     child_cpus = proc_cpus(proc.pid)
     t_start = time.monotonic_ns()
     try:
-        n_frames, n_windows, events = capture_loop(proc, out, pipeline, out / PCM if a.save_pcm else None)
+        pipe_bytes = pipe_capacity(proc.stdout.fileno())
+        if a.burst_ms:
+            pipe_bytes = set_pipe_capacity(proc.stdout.fileno(), BURST_PIPE_BYTES)
+            need = 2 * -(-int(a.burst_ms * SAMPLE_RATE / 1000) // FRAME) * FRAME_RECORD_BYTES
+            if pipe_bytes is None or pipe_bytes < need:
+                raise SystemExit(f'FAIL: pipe capacity {pipe_bytes} B < {need} B (two bursts of frames)')
+        n_frames, n_windows, events = capture_loop(proc, out, pipeline, out / PCM if a.save_pcm else None,
+                                                   a.burst_ms)
+        res_post = residency_snapshot(pids=[os.getpid()])    # before the backend's threads go away
     finally:
         if backend:
             backend.close()
@@ -567,6 +699,9 @@ def run(a):
             'capture_binary_sha256': sha(a.capture_bin),
             'capture_provenance': json.loads(CAPTURE_PROVENANCE.read_text()) if CAPTURE_PROVENANCE.exists() else None,
             'capture_cpus_allowed': child_cpus, 'mixer_scontents': mixer,
+            'burst_ms': a.burst_ms, 'pipe_capacity_bytes': pipe_bytes, 'core_mask': a.core_mask,
+            'residency_pre': res_pre, 'residency_post': res_post,
+            'residency_delta': residency_delta(res_pre, res_post),
             'window_samples': WINDOW, 'hop_samples': HOP, 'frame_samples': FRAME, 'ring_capacity': RING_CAPACITY,
             'warmup_calls': a.warmup if pipeline else 0,
             'params_file': str(PARAMS) if params else None, 'params_sha256': sha(PARAMS) if params else None,
@@ -655,6 +790,17 @@ def capture_summary(meta, frames, events):
             'cpus_allowed', 'sched_policy')}}
 
 
+def burst_summary(windows):
+    """Stage 6: how evaluated windows group into burst drains; None for a run
+    without --burst-ms."""
+    bursts = [w['burst'] for w in windows if w.get('burst') is not None]
+    if not bursts:
+        return None
+    sizes = np.unique(bursts, return_counts=True)[1]
+    return {'bursts': int(len(sizes)), 'windows_per_burst': {
+        'median': float(np.median(sizes)), 'min': int(sizes.min()), 'max': int(sizes.max())}}
+
+
 def pipeline_summary(frames, windows, params):
     """Window schedule, online = offline, decisions, and the latency distributions."""
     acct = loss_accounting(frames, [])
@@ -682,6 +828,9 @@ def pipeline_summary(frames, windows, params):
             'acq_to_decision_us': distribution_us([w['acq_to_decision_us'] for w in windows]),
             'acq_to_decision_us_decisions': distribution_us(
                 [w['acq_to_decision_us'] for w in windows if w['decision']]),
+            'sample_to_decision_us': distribution_us([w['sample_to_decision_us'] for w in windows
+                                                      if w.get('sample_to_decision_us') is not None]),
+            'bursts': burst_summary(windows),
             'acq_to_decision_us_by_a72_khz': by_frequency(windows),
             'total_us_by_a72_khz': by_frequency(windows, key='total_us'),
             'windows_over_one_hop': sum(w['acq_to_decision_us'] > HOP / SAMPLE_RATE * 1e6 for w in windows),
@@ -825,9 +974,77 @@ def analyze(a):
     print(json.dumps(brief, indent=2, default=float))
 
 
+def recompute_windows(frames, pcm, pipeline):
+    """Every window of a loss-free capture, evaluated continuously: one frame
+    at a time from the delivered audio, each window as soon as its last frame
+    is pushed (the Stage 4b order, with no capture and no bursts)."""
+    rows, expect = [], 0
+    for f in frames:
+        end = f['index'] + FRAME
+        pipeline.ring.push(pcm[f['index']:end])
+        rows += [pipeline.window(e) for e in due_windows(0, expect, end)]
+        expect = end
+    return rows
+
+
+def compare_windows(online, offline):
+    """Online windows of a live run vs their offline recomputation: the
+    schedule, the logits bit for bit, the detector states, and the decisions."""
+    same = [w['end_sample'] for w in online] == [r['end_sample'] for r in offline]
+    differ = [w['end_sample'] for w, r in zip(online, offline) if w['logits'] != r['logits']]
+    return {'windows_online': len(online), 'windows_offline': len(offline), 'schedule_identical': same,
+            'logits_bit_identical': same and not differ, 'windows_with_different_logits': len(differ),
+            'first_different_end_sample': differ[0] if differ else None,
+            'states_identical': [w['state'] for w in online] == [r['state'] for r in offline],
+            'decisions_identical': [(w['end_sample'], w['class']) for w in online if w['decision']]
+            == [(r['end_sample'], r['class']) for r in offline if r['decision']],
+            'decisions': sum(bool(w['decision']) for w in online)}
+
+
+def recompute(a):
+    """Stage 6 invariance check for one saved run (--run): the same model,
+    warm-up, and frozen detector, evaluated offline over the run's saved
+    audio. Bursting and the ALSA period may move when a window is
+    evaluated, never what it computes; this shows it end to end. The run
+    must be loss-free, so its saved PCM and the capture clock coincide."""
+    requested, allowed = pin(a)
+    d = Path(a.run)
+    meta, frames, events, windows = load_live(d)
+    if not loss_accounting(frames, events)['clean']:
+        raise SystemExit(f'FAIL: {d} is not loss-free; its saved audio is not on the capture clock')
+    if not meta.get('capture_pcm_sha256') or sha(d / PCM) != meta['capture_pcm_sha256']:
+        raise SystemExit(f'FAIL: {d / PCM} is missing or is not the run\'s saved audio')
+    if sha(meta['model_file']) != meta['model_sha256']:
+        raise SystemExit('FAIL: the model file differs from the one the run used')
+    with wave.open(str(d / PCM)) as w:
+        pcm = np.frombuffer(w.readframes(w.getnframes()), '<i2')
+    if len(pcm) != len(frames) * FRAME:
+        raise SystemExit('FAIL: the saved audio does not hold exactly the delivered frames')
+    front = MfccFrontEnd()
+    backend = (RknnBackend(meta['model_file'], meta.get('core_mask') or a.core_mask) if meta['backend'] == 'rknn'
+               else OrtBackend(meta['model_file']))
+    t0 = time.monotonic_ns()
+    try:
+        warm_up(front, backend, meta['warmup_calls'])
+        offline = recompute_windows(frames, pcm, Pipeline(front, backend, meta['parameters']))
+    finally:
+        backend.close()
+    result = {'run': str(d), 'run_burst_ms': meta.get('burst_ms'),
+              'run_alsa_period': (meta['capture_meta'].get('alsa') or {}).get('period_size'),
+              'model_sha256': meta['model_sha256'], 'capture_pcm_sha256': meta['capture_pcm_sha256'],
+              'runtime_library': getattr(backend, 'runtime_library', None),
+              **compare_windows(windows, offline),
+              'recompute_seconds': (time.monotonic_ns() - t0) / 1e9, 'cpus_requested': requested,
+              'cpus_allowed': allowed, 'script_sha256': sha(__file__), **git_provenance(),
+              'utc': datetime.now(timezone.utc).isoformat()}
+    Path(a.out).write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps({k: result[k] for k in ('run', 'windows_online', 'logits_bit_identical',
+                                             'decisions_identical', 'decisions')}, indent=2))
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--mode', required=True, choices=['soak', 'run', 'analyze'])
+    p.add_argument('--mode', required=True, choices=['soak', 'run', 'analyze', 'recompute'])
     p.add_argument('--source', choices=['alsa', 'wav'], default='alsa')
     p.add_argument('--device', default='hw:1,0', help='ALSA capture PCM (ES8388: hw:1,0)')
     p.add_argument('--wav', help='--source wav: the WAV released in real time')
@@ -836,6 +1053,9 @@ def main():
     p.add_argument('--queue', type=int, default=100, help='edge-audio frame queue capacity (frames of 20 ms)')
     p.add_argument('--period', type=int, default=FRAME, help='ALSA period size request (frames)')
     p.add_argument('--buffer', type=int, default=10 * FRAME, help='ALSA buffer size request (frames)')
+    p.add_argument('--burst-ms', type=float, default=0,
+                   help='Stage 6: drain the capture pipe every N ms on CLOCK_MONOTONIC (0 = each frame on arrival)')
+    p.add_argument('--run', help='recompute: the saved live run dir to evaluate again offline')
     p.add_argument('--capture-bin', default=str(CAPTURE_BIN))
     p.add_argument('--mixer-card', default='1')
     p.add_argument('--save-pcm', action='store_true', help='keep the delivered audio (board-side, gitignored)')
@@ -863,7 +1083,11 @@ def main():
         p.error('--mode run needs --backend and --model')
     if a.mode == 'analyze' and a.playback and not a.reference:
         p.error('--playback needs --reference')
-    {'soak': run, 'run': run, 'analyze': analyze}[a.mode](a)
+    if a.mode == 'recompute' and not a.run:
+        p.error('--mode recompute needs --run')
+    if a.burst_ms < 0:
+        p.error('--burst-ms must be >= 0')
+    {'soak': run, 'run': run, 'analyze': analyze, 'recompute': recompute}[a.mode](a)
 
 
 if __name__ == '__main__':
