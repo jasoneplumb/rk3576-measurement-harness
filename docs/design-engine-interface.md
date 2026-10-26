@@ -13,6 +13,11 @@ capability negotiation and returning outputs.
   cross-domain guard, the capability record, request states, and artifact
   conformance (`scripts/engine.py`, `infer_all` on both backends,
   `tests/test_engine_conformance.py`).
+- **Recorded by the engine:** `multicontext_experiment.py` (schema
+  `multicontext-0.3`) writes the `clocks` and `capabilities` blocks into
+  `run.json`. It runs ORT contexts as a second backend (`--backend ort`, #15),
+  with optional ORT-profiler timestamps in their own namespace
+  (`--backend-timestamps`).
 - **Documented but not implemented:** the asynchronous submission parts of the
   lifecycle (`async_mode` stays #21). They are marked where they appear.
 - **Not frozen:** the clock-namespace metadata is a convention, not schema,
@@ -97,7 +102,7 @@ missing measurement is null with a reason, never zero.
 | Submission: worker process (#25) | accepted | accepted |
 | Submission: non-blocking | not implemented (`async_mode`, #21) | not implemented (`run_async` exists in 1.19, unused) |
 | Engine timestamps | accepted (CLOCK_MONOTONIC) | accepted |
-| Backend timestamps | **unavailable** (RKNNLite exposes none) | unavailable in v0.1 (profiler not wired) |
+| Backend timestamps | **unavailable** (RKNNLite exposes none; `--backend-timestamps` is refused) | accepted when requested: the ORT profiler's `model_run` events, in a per-context namespace |
 | Output names | not exposed (`None`) | accepted |
 | Zero-copy | unknown; recorded only if observed | unknown |
 
@@ -134,6 +139,20 @@ missing measurement is null with a reason, never zero.
   "backend": {"namespace": "...", "unit": "...", "sync": "unsynchronized", "fields": ["backend_t_..."]}
 }
 ```
+
+**ORT example.** With `--backend ort --backend-timestamps`, the backend
+clock is declared as:
+- namespace `ort_profiler:<context_id>`, with `scope: context`;
+- epoch: each `InferenceSession`'s profiling start;
+- unit µs, sync `unsynchronized`;
+- fields `backend_t_start_us` and `backend_dur_us`.
+
+Each context's session has its own epoch, so even two contexts' backend
+timestamps are different namespaces.
+- **Alignment:** profiler events are mapped onto rows in call order, and only
+  when their count is exactly warm-up + measured calls.
+- **Analysis:** the analysis reports backend durations in that namespace, and
+  never combined with engine time.
 
 **Older runs:** multicontext runs before schema `multicontext-0.3` declare only
 `"clock": "time.perf_counter_ns"`. The checker reads that as the engine
@@ -216,7 +235,7 @@ same engine.
 ## Not in v0.1
 
 - Non-blocking submission and cancellation (#21).
-- Backend-namespace timestamps from either runtime.
+- Backend-namespace timestamps from RKNN (RKNNLite exposes none).
 - Zero-copy observation.
 - A task adapter: MobileNetV2 (#38) is its first user.
 - Device-side timestamps. RKNNLite exposes none, and none is fabricated.
