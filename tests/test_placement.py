@@ -46,12 +46,12 @@ class FakeBackend:
 
 
 class FakePlacement:
-    def __init__(self, log, cpu=5, khz=2208000):
-        self.log, self.cpu, self.khz = log, cpu, khz
+    def __init__(self, log, cpu=5, khz=2208000, ddr=2736000000, npu=950000000):
+        self.log, self.reading = log, {'cpu': cpu, 'cpu_khz': khz, 'ddr_hz': ddr, 'npu_hz': npu}
 
     def __call__(self):
         self.log.events.append('placement')
-        return self.cpu, self.khz
+        return dict(self.reading)
 
 
 class TestStatProcessor(unittest.TestCase):
@@ -69,30 +69,38 @@ class TestPlacement(unittest.TestCase):
             (root / name).mkdir(parents=True)
             (root / name / 'related_cpus').write_text(cpus + '\n')
             (root / name / 'scaling_cur_freq').write_text(khz + '\n')
-        return root
+        devfreq = Path(tmp, 'devfreq')
+        for name, hz in (('dmc', '1320000000'), ('27700000.npu', '950000000'), ('27800000.gpu', '300000000')):
+            (devfreq / name).mkdir(parents=True)
+            (devfreq / name / 'cur_freq').write_text(hz + '\n')
+        return root, devfreq
 
-    def test_cpu_and_its_policy_frequency(self):
+    def test_cpu_its_policy_frequency_and_devfreq(self):
         with tempfile.TemporaryDirectory() as tmp:
             stat = Path(tmp, 'stat')
-            probe = benchmark.Placement(self.sysfs(tmp), stat)
+            cpufreq, devfreq = self.sysfs(tmp)
+            probe = benchmark.Placement(cpufreq, stat, devfreq)
             for cpu, khz in ((6, 2208000), (1, 408000)):
                 stat.write_text(stat_line(cpu))
-                self.assertEqual(probe(), (cpu, khz))
+                self.assertEqual(probe(), {'cpu': cpu, 'cpu_khz': khz, 'ddr_hz': 1320000000,
+                                           'npu_hz': 950000000})
 
     def test_cpu_without_policy_has_no_frequency(self):
         with tempfile.TemporaryDirectory() as tmp:
             stat = Path(tmp, 'stat')
             stat.write_text(stat_line(9))
-            self.assertEqual(benchmark.Placement(self.sysfs(tmp), stat)(), (9, None))
+            cpufreq, devfreq = self.sysfs(tmp)
+            reading = benchmark.Placement(cpufreq, stat, devfreq)()
+            self.assertEqual((reading['cpu'], reading['cpu_khz']), (9, None))
 
     def test_absent_procfs_and_sysfs(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(benchmark.Placement(Path(tmp, 'none'), Path(tmp, 'no_stat'))(), (None, None))
+            reading = benchmark.Placement(Path(tmp, 'none'), Path(tmp, 'no_stat'), Path(tmp, 'none'))()
+            self.assertEqual(reading, {'cpu': None, 'cpu_khz': None, 'ddr_hz': None, 'npu_hz': None})
 
     @unittest.skipUnless(Path('/proc/thread-self/stat').exists(), 'needs Linux procfs')
     def test_real_procfs_cpu_is_allowed(self):
-        cpu, _ = benchmark.Placement()()
-        self.assertIn(cpu, benchmark.cpus_allowed())
+        self.assertIn(benchmark.Placement()()['cpu'], benchmark.cpus_allowed())
 
 
 class TestRunMeasurementPlacement(unittest.TestCase):
@@ -106,8 +114,8 @@ class TestRunMeasurementPlacement(unittest.TestCase):
         # then the untimed shape probe
         want = ['infer'] * warmup + ['placement', 'infer', 'placement'] * iterations + ['infer']
         self.assertEqual(log.events, want)
-        self.assertEqual({(r['cpu_before'], r['cpu_khz_before'], r['cpu_after'], r['cpu_khz_after'])
-                          for r in rows}, {(5, 2208000, 5, 2208000)})
+        self.assertEqual({tuple(r[f] for f in recompute_summary.PLACEMENT_FIELDS) for r in rows},
+                         {(5, 2208000, 2736000000, 950000000) * 2})
 
     def test_default_rows_unchanged(self):
         rows, _ = benchmark.run_measurement(FakeBackend(Log()), 'ort', X, REF, 0, 2, 1,
@@ -183,8 +191,8 @@ class TestVerifierPlacement(unittest.TestCase):
         self.assertTrue(any("cpu_before: not a non-negative integer ('big')" in m for m in mismatches), mismatches)
 
     def test_null_fields_allowed_where_procfs_absent(self):
-        rows, summary = results(FakePlacement(Log(), cpu=None, khz=None), placement_recorded=True,
-                                cpus_allowed=None)
+        rows, summary = results(FakePlacement(Log(), cpu=None, khz=None, ddr=None, npu=None),
+                                placement_recorded=True, cpus_allowed=None)
         ok, mismatches = self.verify(rows, summary)
         self.assertTrue(ok, mismatches)
 

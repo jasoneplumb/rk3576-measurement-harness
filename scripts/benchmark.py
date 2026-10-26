@@ -139,22 +139,33 @@ def stat_processor(text):
     return int(text.rsplit(')', 1)[1].split()[36])
 
 
+def read_int(path):
+    """An integer sysfs/procfs attribute, or None when absent or unreadable."""
+    text=read_text(path) if path is not None else None
+    try: return int(text) if text is not None else None
+    except ValueError: return None
+
+
 class Placement:
-    """Per-call placement probe (#24), called OUTSIDE the timed region: the
-    CPU the calling thread is on (/proc/thread-self/stat field 39) and the
-    current frequency of that CPU's cpufreq policy (scaling_cur_freq, kHz).
-    The governor is not controlled; this records it, never sets it. Returns
-    (None, None) pieces where procfs/sysfs are absent (macOS, most containers)."""
-    def __init__(self, cpufreq_root='/sys/devices/system/cpu/cpufreq', stat='/proc/thread-self/stat'):
+    """Per-call placement probe (#24), called OUTSIDE the timed region. Each
+    call returns {'cpu': the CPU the calling thread is on (/proc/thread-self/
+    stat field 39), 'cpu_khz': that CPU's cpufreq policy scaling_cur_freq,
+    'ddr_hz' / 'npu_hz': the DDR controller's and the NPU's devfreq cur_freq}.
+    No governor is controlled; this records them, never sets them. A value is
+    None where procfs/sysfs is absent (macOS, most containers)."""
+    DEVFREQ=(('ddr_hz','dmc'),('npu_hz','*.npu'))
+    def __init__(self, cpufreq_root='/sys/devices/system/cpu/cpufreq', stat='/proc/thread-self/stat',
+                 devfreq_root='/sys/class/devfreq'):
         self.stat=Path(stat)
         self.freq={int(c):p/'scaling_cur_freq' for p in sorted(Path(cpufreq_root).glob('policy*'))
                    for c in (read_text(p/'related_cpus') or '').split()}
+        self.devfreq={key:next((d/'cur_freq' for d in sorted(Path(devfreq_root).glob(pattern))),None)
+                      for key,pattern in self.DEVFREQ}
     def __call__(self):
         try: cpu=stat_processor(self.stat.read_text())
-        except (OSError,IndexError,ValueError): return None,None
-        try: khz=int(self.freq[cpu].read_text()) if cpu in self.freq else None
-        except (OSError,ValueError): khz=None
-        return cpu,khz
+        except (OSError,IndexError,ValueError): cpu=None
+        return {'cpu':cpu,'cpu_khz':read_int(self.freq.get(cpu)),
+                **{key:read_int(path) for key,path in self.devfreq.items()}}
 
 
 class OrtBackend:
@@ -308,8 +319,8 @@ def run_measurement(backend, backend_name, x, expected, warmup, iterations, repe
             row={'run':run,'iteration':i,'trace_id':trace,'span_id':span,
                  'backend':backend_name,'argmax':top,**check,**durations}
             if placement:
-                row.update(cpu_before=before[0],cpu_khz_before=before[1],
-                           cpu_after=after[0],cpu_khz_after=after[1])
+                row.update({f'{k}_before':v for k,v in before.items()})
+                row.update({f'{k}_after':v for k,v in after.items()})
             run_rows.append(row)
         probe=np.asarray(backend.infer(x))                  # untimed, after the batch
         reports.append({'run':run,'stages':{k:percentiles(v) for k,v in batch.items()},
@@ -338,8 +349,8 @@ def main():
     p.add_argument('--cpus',help="this process's CPU affinity (kernel cpu-list, e.g. 4-7), set before the "
                                  'backend loads and verified via /proc/self/status Cpus_allowed_list')
     p.add_argument('--record-placement',action='store_true',
-                   help="per call, outside the timed region: the calling thread's CPU and its cpufreq "
-                        "policy's current frequency, before and after the call")
+                   help="per call, outside the timed region: the calling thread's CPU, its cpufreq "
+                        "policy's current frequency, and the DDR and NPU devfreq, before and after the call")
     a=p.parse_args()
     if min(a.warmup,a.iterations,a.repeats)<0 or a.iterations==0 or a.repeats==0:
         p.error('iterations/repeats must be positive; warmup must not be negative')
@@ -401,6 +412,9 @@ def main():
                           'cpu_frequency':('per call: scaling_cur_freq of that CPU policy before and after '
                                            'the timed call (governor uncontrolled, recorded, never set)'
                                            if placement else 'per invocation only (cpufreq_pre/post snapshots)'),
+                          'ddr_npu_frequency':('per call: DDR (dmc) and NPU devfreq cur_freq before and after '
+                                               'the timed call (governors uncontrolled)'
+                                               if placement else 'NOT recorded'),
                           'npu_execution':'NOT independently observed',
                           'memory_bandwidth':'NOT measured',
                           'power':'NOT measured','thermal':'NOT measured'},

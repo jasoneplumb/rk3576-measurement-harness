@@ -109,20 +109,25 @@ def slow_fraction(values):
     return sum(v >= MODE_SPLIT_US for v in values) / len(values) if values else None
 
 
-def placement_table(rows):
-    """Descriptive: call time per (residence, frequency before the call)."""
+def grouped(rows, key):
+    """Descriptive: call time distribution and slow-mode fraction per value of
+    key(row), keyed by its string form."""
     groups = {}
     for r in rows:
-        groups.setdefault((residence(r), r.get('cpu_khz_before')), []).append(r['inference_us'])
-    return [{'residence': res, 'khz_before': khz, **dist(v), 'slow_fraction': slow_fraction(v)}
-            for (res, khz), v in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0))]
+        groups.setdefault(str(key(r)), []).append(r['inference_us'])
+    return {k: {**dist(v), 'slow_fraction': slow_fraction(v)} for k, v in sorted(groups.items())}
 
 
 def by_residence(rows):
-    out = {}
-    for r in rows:
-        out.setdefault(residence(r), []).append(r['inference_us'])
-    return {k: {**dist(v), 'slow_fraction': slow_fraction(v)} for k, v in sorted(out.items())}
+    return grouped(rows, residence)
+
+
+def describe_placement(rows):
+    """Descriptive: call time per (residence, CPU frequency before the call),
+    and per DDR and NPU devfreq before the call."""
+    return {'residence_x_cpu_khz': grouped(rows, lambda r: f"{residence(r)}@{r.get('cpu_khz_before')}"),
+            'ddr_hz_before': grouped(rows, lambda r: r.get('ddr_hz_before')),
+            'npu_hz_before': grouped(rows, lambda r: r.get('npu_hz_before'))}
 
 
 def max_freq_share(rows, cluster):
@@ -172,7 +177,7 @@ def arm_run(d, arm):
     out = {'dir': str(d), 'arm': arm, 'integrity': integrity, 'calls': calls, 'rows': rows,
            'inference_us': dist(calls), 'run_medians_us': summary['run_inference_median_us'],
            'bimodality': bimodality(calls), 'by_residence': by_residence(rows),
-           'placement_table': placement_table(rows), 'residency': residency_summary(d),
+           'placement': describe_placement(rows), 'residency': residency_summary(d),
            'cpufreq_pre': summary.get('cpufreq_pre'), 'cpufreq_post': summary.get('cpufreq_post'),
            'utc': summary.get('utc')}
     if arm in ARM_CLUSTER:
@@ -270,7 +275,7 @@ def pooled(runs):
         rows = [row for r in rs for row in r['rows']]
         if calls:
             out[arm] = {'inference_us': dist(calls), 'bimodality': bimodality(calls),
-                        'by_residence': by_residence(rows)}
+                        'by_residence': by_residence(rows), 'placement': describe_placement(rows)}
     return out
 
 
@@ -292,7 +297,9 @@ def main():
                          'cpu_before/after': 'calling thread CPU just before/after the timed call (procfs), '
                                              'outside it; migration inside the call is not observed',
                          'cpu_khz_before': "scaling_cur_freq of that CPU's policy; governor ondemand, "
-                                           'uncontrolled'}}
+                                           'uncontrolled',
+                         'ddr_hz_before/npu_hz_before': 'devfreq cur_freq of the DDR controller (dmc) and the '
+                                                        'NPU just before the call; governors uncontrolled'}}
     Path(a.out).write_text(json.dumps(report, indent=2) + '\n')
     for r in runs:
         b, d = r['bimodality'], r['inference_us']

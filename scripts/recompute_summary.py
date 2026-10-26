@@ -138,7 +138,8 @@ def check_samples(where, rows, summary, min_repeats):
     return out, unsound
 
 
-PLACEMENT_FIELDS = ('cpu_before', 'cpu_khz_before', 'cpu_after', 'cpu_khz_after')
+PLACEMENT_FIELDS = tuple(f'{k}_{when}' for when in ('before', 'after')
+                         for k in ('cpu', 'cpu_khz', 'ddr_hz', 'npu_hz'))
 
 
 def is_count(v):
@@ -148,7 +149,7 @@ def is_count(v):
 def check_placement(where, rows, summary):
     """Schema 1.3 per-call placement (#24), checked only where the summary
     declares it (older summaries have no such fields): every row carries the
-    four fields as non-negative integers or null (procfs/sysfs absent), and
+    eight fields as non-negative integers or null (procfs/sysfs absent), and
     every recorded CPU lies inside the verified Cpus_allowed_list, so the
     affinity the summary claims held for every call it bracketed."""
     if not summary.get('placement_recorded'):
