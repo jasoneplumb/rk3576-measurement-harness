@@ -374,6 +374,11 @@ class SecondBackend(unittest.TestCase):
                                     env=env)
             self.assertEqual(worker.returncode, 2)                     # the same clear refusal, not a crash
             self.assertIn('RKNNLite exposes no request timestamps', worker.stderr)
+            top = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'process_parallel_experiment.py'),
+                                  '--engine', 'python', '--backend-timestamps', '--model', str(d / 'm.rknn'),
+                                  '--out', str(d / 'pp')], capture_output=True, text=True, env=env)
+            self.assertEqual(top.returncode, 2)                        # refused before any worker is spawned
+            self.assertFalse((d / 'pp').exists())
             subprocess.run(base + ['--out', str(d / 'r1')], check=True, capture_output=True, env=env, timeout=300)
             run = json.loads((d / 'r1' / 'run.json').read_text())
         self.assertEqual((run['clocks']['backend']['sync'], run['clocks']['backend']['fields']), ('unavailable', []))
