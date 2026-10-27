@@ -6,6 +6,95 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-10-27
+
+The engine backlog (#24, #20, #25, #14, #15): four pre-registered board
+experiments and the first portable engine interface.
+- **Placement:** the submitting thread's CPU cluster, not the interpreter,
+  sets ResNet50's host-side call time.
+- **Contention:** the CPU and the NPU slow each other through the memory
+  system.
+- **Engine:** the multicontext engine gains a multi-process mode and a second
+  (ONNX Runtime) backend.
+- **Schema promotion:** the clock-namespace convention was evaluated for
+  promotion to schema and stays a documented convention.
+
+### Added
+- ResNet50 single-context bimodality (#24, #42), pre-registered
+  (`docs/preregistration-resnet50-bimodality.md`).
+  - `benchmark.py --cpus` (affinity set before the backend loads, verified via
+    `Cpus_allowed_list`) and `--record-placement`: per call, outside the timed
+    region, the calling thread's CPU, its policy frequency, and the DDR and
+    NPU devfreq.
+  - Results (`docs/results-resnet50-bimodality.md`): #17's two levels are the
+    two CPU clusters. Pinned to the A72 the call takes 25.9/26.3 ms; pinned to
+    the A53, 33.7/33.7 ms; each is unimodal. P1–P5 and P7 passed; P6 was not
+    testable.
+  - Residual: DDR at 1320 MHz also slows an A72 call to ~33–36 ms (#41).
+- STREAM co-run (#20, #43), pre-registered (`docs/preregistration-stream-corun.md`).
+  - `make stream-build`: unmodified STREAM 5.10, SHA256-pinned, built
+    byte-reproducibly in the pinned arm64 container.
+  - `scripts/stream_corun.py`: STREAM on the four A72 cores against ResNet50
+    with its submitter on the A53 cluster.
+  - Results (`docs/results-stream-corun.md`): contention in both directions.
+    STREAM's Triad rate falls to ×0.825; the RKNNLite call slows ×1.09 and
+    the vendor `rknn_run` ×1.06. P1–P3 and checks M1–M3 passed.
+  - `memory_bandwidth` is now "STREAM-reported CPU-side bandwidth + co-run
+    interaction"; the NPU's own bandwidth demand stays NOT measured.
+- `multicontext_experiment.py --processes` (#25, #45): one Python process per
+  context, a stdin barrier start, per-worker `requests.jsonl` shards merged by
+  the parent, the same artifacts and arm matrix. Thread mode stays the
+  default.
+  - Board validation (`docs/preregistration-multicontext-processes.md`, dated
+    section of `docs/results-process-parallelism.md`): processes reproduce
+    #18 (×1.40/×1.42). Pinned threads reach ×1.37/×1.40, so P2 and P3
+    failed.
+  - For ResNet50, #17's thread ceiling fits placement, not the interpreter
+    (#44).
+- Engine interface v0.1 (#14, #46, #47; `docs/design-engine-interface.md`):
+  - lifecycle, request states, and capability negotiation (requested /
+    accepted / rejected / unknown);
+  - two clock namespaces with no cross-domain arithmetic;
+  - submission modes, the output contract and artifacts.
+  - `infer_all()` on both backends returns every output, in order, with its
+    shape.
+  - `scripts/engine.py` provides `OutputTensor`, `Stamp` (refuses
+    cross-namespace subtraction), the capability record, and `engine.py
+    check`, an artifact and timing-semantics conformance checker.
+- ORT as a second backend (#15, #47, #49):
+  - `multicontext_experiment.py --backend ort`, where NPU core masks are
+    rejected capabilities;
+  - `--backend-timestamps`: ORT profiler times in a per-context namespace.
+  - `engine.py promotion` evaluates #15's schema-promotion checklist.
+  - Results (`docs/results-schema-promotion.md`): items 1, 2 and 4 pass on
+    artifacts from both backends. Item 3 (non-blocking submission) fails, so
+    the convention is not promoted (#48).
+
+### Changed
+- `benchmark.py` summary schema 1.2 → 1.3: adds `cpus_requested` /
+  `cpus_allowed`, `cpufreq_pre/post` and the optional per-call placement
+  fields. Older summaries still verify; `recompute_summary.py` checks every
+  recorded CPU against the verified affinity.
+- `infer()` returns the output of single-output models, as before, and now
+  raises on a multi-output model instead of silently taking `outputs[0]`.
+- `multicontext_experiment.py` `run.json` schema `multicontext-0.3`:
+  - adds `execution_mode`, per-worker records, CPU affinity, `clocks` and
+    `capabilities`;
+  - requires one loaded runtime across all contexts;
+  - leaves RKNN analyses byte-identical.
+- The CPU-affinity helpers (`parse_cpu_list`, `cpus_allowed`,
+  `cpufreq_snapshot`, `pin`) live in `benchmark.py`. `stream_eval.py`'s
+  inline copy of `pin` is replaced by the shared one.
+- `process_parallel_experiment.py`: optional CPU affinity for the vendor
+  binary; Python workers write `requests.jsonl` shards plus `worker.json`.
+
+### Documentation
+- #18's interpretation 1 and #17's follow-up note are qualified with forward
+  pointers: under pinning, process isolation is worth ~3% for ResNet50.
+- `docs/methodology.md` documents placement recording and the
+  memory-bandwidth label. README links every new design, pre-registration and
+  results document.
+
 ## [0.8.0] - 2026-10-26
 
 The KWS slice gains duty cycling (Stage 6): batching the pipeline's work,
