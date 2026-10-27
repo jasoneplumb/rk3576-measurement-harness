@@ -156,7 +156,7 @@ See https://docs.radxa.com/en/rock4/rock4d/application-dev/npu/npu-test for the 
 ## Optional sensors
 
 - Seeed reSpeaker XVF3800 USB: on Linux host, first use `lsusb`, `arecord -l`, `arecord --dump-hw-params -D hw:CARD,DEV` (replace with detected ALSA IDs). Audio acquisition can be timed as an independent experiment but **does not feed this vision CNN** without a separately specified feature-transform model.
-- P5V04A SUNNY A1503: treat as unverified Raspberry-Pi-v1-family camera. Do not plug into CSI until sensor identity, flex-cable pinout/orientation, electrical compatibility, and RK3576 device-tree driver support are confirmed. A USB UVC camera is the simple acquisition alternative.
+- Radxa Camera 4K (Sony IMX415, 8 MP, M12 × 0.5 lens mount; stock lens 88.2° diagonal / 75° horizontal field of view): the recommended wide-angle camera. It uses the board's 4-lane 31-pin 0.3 mm CSI connector and the `rock-4d-radxa-camera-4k` overlay (`rsetup` → Overlays → Manage overlays, then reboot). Of the five ROCK 4D camera overlays on the board image, it is the only one with an ISP tuning file (`/etc/iqfiles/imx415_RADXA-CAMERA-4K_DEFAULT.json`); Radxa lists weaker colour for the 8M 219 and 13M 214. For a wider view, fit a 1/2.8-inch M12 lens and record which one: the tuning file's lens-shading data assumes the stock lens. Not yet tested on this board. A USB UVC camera is the simple acquisition alternative.
 
 ## No OpenTelemetry dependency
 
