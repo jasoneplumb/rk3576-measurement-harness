@@ -28,6 +28,9 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [STREAM co-run](docs/results-stream-corun.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
 [multicontext `--processes` pre-registration](docs/preregistration-multicontext-processes.md) ·
+[engine interface design](docs/design-engine-interface.md) ·
+[schema promotion pre-registration](docs/preregistration-schema-promotion.md) ·
+[second backend & schema promotion](docs/results-schema-promotion.md) ·
 [KWS slice design](docs/design-wake-word-slice.md) ·
 [workload research suite](docs/design-workload-suite.md) ·
 [KWS baseline](docs/results-kws-baseline.md) ·
