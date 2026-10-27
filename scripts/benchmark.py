@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from engine import outputs_from, single_output
+from engine import UNKNOWN, capability, outputs_from, single_output
 
 SCHEMA_VERSION = '1.3'  # 1.3 adds cpus_requested/allowed, cpufreq_pre/post, optional per-call placement
 STAGES = ('preprocess_us', 'inference_us', 'postprocess_us', 'total_us')
@@ -171,11 +171,16 @@ class Placement:
 
 
 class OrtBackend:
-    def __init__(self,path):
+    def __init__(self,path,profile_prefix=None):
+        """profile_prefix (optional): enable ORT's profiler, which timestamps every
+        session.run in its own clock (us since this session's profiling start)."""
         import onnxruntime as ort
         self.runtime='onnxruntime'; self.runtime_version=ort.__version__
         o=ort.SessionOptions(); o.intra_op_num_threads=1; o.inter_op_num_threads=1
         o.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if profile_prefix:
+            o.enable_profiling=True; o.profile_file_prefix=str(profile_prefix)
+        self.profiling=bool(profile_prefix)
         self.session=ort.InferenceSession(path,sess_options=o,providers=['CPUExecutionProvider'])
         self.input_name=self.session.get_inputs()[0].name  # 'input' (small CNN), 'data' (ResNet50)
         self.output_names=[o.name for o in self.session.get_outputs()]
@@ -185,6 +190,20 @@ class OrtBackend:
     def infer_all(self,x):
         """Every output, in the session's order, with name and shape (engine.OutputTensor)."""
         return outputs_from(self.session.run(None, {self.input_name:x}), self.output_names)
+    def capabilities(self,core_mask=None,timestamps=False):
+        """Negotiation record (engine.capability): an NPU core mask is rejected (the CPU EP
+        has none); intra-op threads are fixed at 1; backend timestamps come from ORT's
+        profiler when enabled."""
+        return [capability('core_mask',core_mask,None,'not applicable to the ORT CPU EP'),
+                capability('intra_op_threads',1,1),
+                capability('backend_timestamps',True if timestamps else None,
+                           'ort_profiler' if self.profiling else None)]
+    def profile_events(self):
+        """Ends profiling; returns (profile file, [(ts_us, dur_us)] of every session.run in
+        call order, in this session's profiler clock)."""
+        path=self.session.end_profiling()
+        events=json.loads(Path(path).read_text())
+        return path,[(e['ts'],e['dur']) for e in events if e.get('cat')=='Session' and e.get('name')=='model_run']
     def close(self): pass
 
 
@@ -232,6 +251,13 @@ class RknnBackend:
     def infer_all(self,x):
         """Every output, in the runtime's order, with shape; RKNNLite exposes no output names."""
         return outputs_from(self._run(x))
+    def capabilities(self,core_mask=None,timestamps=False):
+        """Negotiation record (engine.capability): the core mask is applied but its acceptance
+        is unknowable (silent substitution, G0); RKNNLite exposes no request timestamps."""
+        return [capability('core_mask',core_mask,UNKNOWN,'runtime substitutes silently; accepted mask '
+                           'not queryable (G0)'),
+                capability('backend_timestamps',True if timestamps else None,None,
+                           'RKNNLite exposes no request timestamps')]
     def close(self): self.rt.release()
 
 

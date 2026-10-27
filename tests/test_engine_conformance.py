@@ -17,6 +17,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'tests'))         # the shared fake runtime lives in a sibling test module
 
 import benchmark  # noqa: E402
 import engine  # noqa: E402
@@ -265,3 +266,123 @@ class Artifacts(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(hasattr(os, 'sched_getaffinity'), 'needs Linux')
+class SecondBackend(unittest.TestCase):
+    """#15: the same engine with ORT contexts, in both execution modes, with
+    profiler timestamps in their own declared namespace; and the RKNN path's
+    declarations (fake runtime)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        d = Path(cls.tmp.name)
+        onnx_model(d / 'id.onnx', 1)
+        np.save(d / 'x.npy', X)
+        np.save(d / 'ref.npy', X)                                   # Identity: the reference is the input
+        cls.runs = {}
+        for mode in ('threads', 'processes'):
+            out = d / f'ort_{mode}'
+            cmd = [sys.executable, str(ROOT / 'scripts' / 'multicontext_experiment.py'), '--backend', 'ort',
+                   '--backend-timestamps', '--model', str(d / 'id.onnx'), '--input', str(d / 'x.npy'),
+                   '--reference', str(d / 'ref.npy'), '--atol', '0', '--rtol', '0', '--requests', '8',
+                   '--warmup', '3', '--repeats', '2', '--out', str(out)] + (['--processes'] if mode == 'processes' else [])
+            subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+            run = json.loads((out / 'run.json').read_text())
+            run.update(git_commit='0' * 40, git_dirty=False)          # isolate from the test checkout's state
+            (out / 'run.json').write_text(json.dumps(run))
+            cls.runs[mode] = out
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def load(self, mode):
+        out = self.runs[mode]
+        return (json.loads((out / 'run.json').read_text()),
+                [json.loads(line) for line in (out / 'requests.jsonl').read_text().splitlines()],
+                json.loads((out / 'analysis.json').read_text()))
+
+    def test_ort_artifacts_conform_in_both_modes(self):
+        for mode, out in self.runs.items():
+            self.assertEqual(engine.check_run_dir(out, analyze), [], mode)
+
+    def test_backend_timestamps_declared_and_aligned(self):
+        for mode in self.runs:
+            run, rows, _ = self.load(mode)
+            clocks = run['clocks']
+            self.assertEqual(clocks['engine']['fields'], ['t_submit_ns', 't_complete_ns'])
+            self.assertEqual((clocks['backend']['namespace'], clocks['backend']['scope'], clocks['backend']['unit'],
+                              clocks['backend']['sync']), ('ort_profiler:<context_id>', 'context', 'us',
+                                                           'unsynchronized'))
+            by_ctx = {}
+            for r in rows:
+                self.assertGreater(r['backend_dur_us'], 0)
+                by_ctx.setdefault((r['arm'], r['repeat'], r['context_id']), []).append(r)
+            for ctx_rows in by_ctx.values():                         # call order within each context's clock
+                ctx_rows.sort(key=lambda r: r['seq'])
+                starts = [r['backend_t_start_us'] for r in ctx_rows]
+                self.assertEqual(starts, sorted(starts), mode)
+
+    def test_cross_domain_stamps_refused(self):
+        _, rows, _ = self.load('threads')
+        r = rows[0]
+        with self.assertRaises(engine.CrossDomainError):
+            engine.Stamp('engine', r['t_complete_ns']) - engine.Stamp(f"ort_profiler:{r['context_id']}",
+                                                                       r['backend_t_start_us'], 'us')
+        a, b = (engine.Stamp('ort_profiler:ctx0_core0', 5, 'us'), engine.Stamp('ort_profiler:ctx1_core1', 3, 'us'))
+        with self.assertRaises(engine.CrossDomainError):            # two contexts' profilers: two epochs
+            a - b
+
+    def test_capabilities_rejected_not_assumed(self):
+        for mode in self.runs:
+            run, _, analysis = self.load(mode)
+            for arm, contexts in run['capabilities']['per_arm_contexts'].items():
+                for caps in contexts:
+                    by = {c['name']: c for c in caps}
+                    self.assertEqual(by['core_mask']['status'], 'rejected', (mode, arm))
+                    self.assertEqual(by['backend_timestamps']['accepted'], 'ort_profiler')
+            self.assertEqual({c['name']: c['status'] for c in run['capabilities']['run']},
+                             {'cpu_affinity': 'not_requested', 'submission_mode': 'accepted',
+                              'engine_timestamps': 'accepted'})
+            self.assertEqual(set(analysis['comparisons']['aa_consistency']), {'arm2_vs_arm1', 'arm4_vs_arm1',
+                                                                             'arm5_vs_arm3'})
+            self.assertIn('not engine time', analysis['backend_namespace']['label'])
+            self.assertIn('NOT NPU performance', run['coverage']['npu_execution'])
+
+    def test_rknn_declares_no_backend_clock_and_unknown_masks(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / 'fake' / 'rknnlite').mkdir(parents=True)
+            (d / 'fake' / 'rknnlite' / '__init__.py').write_text('')
+            (d / 'fake' / 'rknnlite' / 'api.py').write_text(FAKE_RKNNLITE)
+            (d / 'm.rknn').write_bytes(b'x')
+            np.save(d / 'x.npy', np.zeros((1, 3, 4, 4), np.float32))
+            np.save(d / 'ref.npy', np.zeros((1, 4), np.float32))
+            base = [sys.executable, str(ROOT / 'scripts' / 'multicontext_experiment.py'), '--model', str(d / 'm.rknn'),
+                    '--input', str(d / 'x.npy'), '--reference', str(d / 'ref.npy'), '--requests', '4', '--warmup', '1',
+                    '--repeats', '1']
+            env = {**os.environ, 'PYTHONPATH': str(d / 'fake')}
+            refused = subprocess.run(base + ['--backend-timestamps', '--out', str(d / 'r0')], capture_output=True,
+                                     text=True, env=env)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('RKNNLite exposes no request timestamps', refused.stderr)
+            worker = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'process_parallel_experiment.py'),
+                                     '--worker', '--backend', 'rknn', '--backend-timestamps', '--model',
+                                     str(d / 'm.rknn'), '--shard-dir', str(d)], capture_output=True, text=True,
+                                    env=env)
+            self.assertEqual(worker.returncode, 2)                     # the same clear refusal, not a crash
+            self.assertIn('RKNNLite exposes no request timestamps', worker.stderr)
+            top = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'process_parallel_experiment.py'),
+                                  '--engine', 'python', '--backend-timestamps', '--model', str(d / 'm.rknn'),
+                                  '--out', str(d / 'pp')], capture_output=True, text=True, env=env)
+            self.assertEqual(top.returncode, 2)                        # refused before any worker is spawned
+            self.assertFalse((d / 'pp').exists())
+            subprocess.run(base + ['--out', str(d / 'r1')], check=True, capture_output=True, env=env, timeout=300)
+            run = json.loads((d / 'r1' / 'run.json').read_text())
+        self.assertEqual((run['clocks']['backend']['sync'], run['clocks']['backend']['fields']), ('unavailable', []))
+        statuses = {c['status'] for ctxs in run['capabilities']['per_arm_contexts'].values()
+                    for caps in ctxs for c in caps if c['name'] == 'core_mask'}
+        self.assertEqual(statuses, {'unknown'})
+        self.assertEqual(run['schema_version'], 'multicontext-0.3')

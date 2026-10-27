@@ -342,27 +342,33 @@ def worker_main(a):
     """One context in its own interpreter: load + warm up, barrier, then the
     measured loop of multicontext_experiment.worker. Writes its request rows
     as a requests.jsonl shard and its identity (pid, clock, runtime, verified
-    CPU affinity, error) to worker.json, both in --shard-dir."""
+    CPU affinity, negotiated capabilities, error) to worker.json, both in
+    --shard-dir. --backend selects RKNN (default) or ORT contexts (#15)."""
     import benchmark
     import numpy as np
-    from multicontext_experiment import worker
+    from multicontext_experiment import attach_backend_times, make_backend, worker
     clock = time.get_clock_info('perf_counter')
-    backend = benchmark.RknnBackend(a.model, a.core_mask)
+    shard = Path(a.shard_dir)
+    backend = make_backend(a, a.core_mask, shard / 'ort_profile' if a.backend_timestamps else None)
     x = np.load(a.input, allow_pickle=False).astype(np.float32)
     ref = np.asarray(np.load(a.reference, allow_pickle=False), dtype=np.float32).reshape(-1)
+    profile_file = None
     try:
         for _ in range(a.warmup):
             backend.infer(x)
         out = {}
         worker(a.ctx_id, backend, x, ref, a.requests, a.atol, a.rtol, StdinBarrier(), out)
+        if a.backend_timestamps and not out[a.ctx_id]['error']:
+            profile_file, events = backend.profile_events()
+            attach_backend_times(out[a.ctx_id]['rows'], events, a.warmup)
     finally:
         backend.close()
-    shard = Path(a.shard_dir)
     (shard / 'requests.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in out[a.ctx_id]['rows']))
     (shard / 'worker.json').write_text(json.dumps({
         'pid': os.getpid(), 'clock': clock.implementation, 'cpus_allowed': benchmark.cpus_allowed(),
-        'runtime': backend.runtime, 'runtime_library': backend.runtime_library,
+        'runtime': backend.runtime, 'runtime_library': getattr(backend, 'runtime_library', None),
         'runtime_version': backend.runtime_version,
+        'capabilities': backend.capabilities(a.core_mask, a.backend_timestamps), 'profile_file': profile_file,
         'error': out[a.ctx_id]['error']}) + '\n')
     print(f'{CTL}DONE', flush=True)
 
@@ -382,7 +388,9 @@ def run_python_execution(a, masks, workdir, timeout, ctx_prefix='proc', id_key='
                '--model', a.model, '--input', a.input, '--reference', a.reference,
                '--core-mask', m, '--ctx-id', pid_, '--requests', str(a.requests),
                '--warmup', str(a.warmup), '--atol', str(a.atol), '--rtol', str(a.rtol),
-               '--shard-dir', str(d)]
+               '--shard-dir', str(d), '--backend', getattr(a, 'backend', 'rknn')]
+        if getattr(a, 'backend_timestamps', False):
+            cmd.append('--backend-timestamps')
         ready = threading.Event()
         p = {'proc_id': pid_, 'mask': m, 'dir': d, 'lines': [], 'ready': ready}
         p['popen'] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -430,6 +438,7 @@ def run_python_execution(a, masks, workdir, timeout, ctx_prefix='proc', id_key='
                         'pid': res.get('pid'), 'returncode': rc, 't_go_ns': t_go,
                         't_begin_ns': None, 'clock': res.get('clock'),
                         'cpus_allowed': res.get('cpus_allowed'), 'runtime': res.get('runtime'),
+                        'capabilities': res.get('capabilities'), 'profile_file': res.get('profile_file'),
                         'runtime_library': res.get('runtime_library'),
                         'runtime_version': res.get('runtime_version')})
         for r in shard:
@@ -468,8 +477,13 @@ def main():
     p.add_argument('--core-mask', help=argparse.SUPPRESS)
     p.add_argument('--ctx-id', help=argparse.SUPPRESS)
     p.add_argument('--shard-dir', help=argparse.SUPPRESS)
+    p.add_argument('--backend', default='rknn', help=argparse.SUPPRESS)
+    p.add_argument('--backend-timestamps', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()
-    if a.worker or not a.reanalyze:
+    if a.worker or not a.reanalyze:     # every path that builds a context (--reanalyze stays stdlib-only)
+        from multicontext_experiment import backend_args_error
+        if backend_args_error(a):
+            p.error(backend_args_error(a))
         import benchmark  # provenance helpers + tolerance defaults (imports NumPy)
         a.atol = benchmark.RKNN_DEFAULT_ATOL if a.atol is None else a.atol
         a.rtol = benchmark.RKNN_DEFAULT_RTOL if a.rtol is None else a.rtol

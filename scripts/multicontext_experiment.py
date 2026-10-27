@@ -47,6 +47,7 @@ from pathlib import Path
 import numpy as np
 
 import benchmark
+import engine
 
 ARMS = {
     'arm1_core0': ['0'],
@@ -56,6 +57,50 @@ ARMS = {
     'arm5_core0_core0_control': ['0', '0'],
 }
 IDENTITY = ('runtime', 'runtime_version', 'runtime_library')   # must be uniform across contexts
+BACKENDS = ('rknn', 'ort')
+BACKEND_FIELDS = ('backend_t_start_us', 'backend_dur_us')
+# ORT (#15): every core mask is rejected, so these arm pairs are the same condition (A/A checks)
+AA_PAIRS = {'arm2_vs_arm1': ('arm2_core1', 'arm1_core0'), 'arm4_vs_arm1': ('arm4_core0_1', 'arm1_core0'),
+            'arm5_vs_arm3': ('arm5_core0_core0_control', 'arm3_core0_core1')}
+
+
+def make_backend(a, mask, profile_prefix=None):
+    """One context of the selected backend (#15). ORT runs on the CPU: the
+    NPU core mask is a rejected capability, never applied. profile_prefix
+    turns on ORT's profiler (backend-namespace timestamps)."""
+    if getattr(a, 'backend', 'rknn') == 'ort':
+        return benchmark.OrtBackend(a.model, profile_prefix=profile_prefix)
+    return benchmark.RknnBackend(a.model, mask)
+
+
+def backend_args_error(a):
+    """Why a backend/flag combination cannot run, or None. Shared by every
+    entry point that accepts --backend-timestamps (#15)."""
+    if getattr(a, 'backend_timestamps', False) and getattr(a, 'backend', 'rknn') != 'ort':
+        return '--backend-timestamps: RKNNLite exposes no request timestamps (ort only)'
+    return None
+
+
+def backend_clock(name, timestamps):
+    """The backend namespace's declaration for run.json clocks."""
+    if name == 'ort' and timestamps:
+        return {'namespace': 'ort_profiler:<context_id>', 'scope': 'context',
+                'epoch': "each context's ORT profiling start (its InferenceSession's creation)",
+                'source': 'onnxruntime profiler, Session/model_run events', 'unit': 'us',
+                'sync': 'unsynchronized', 'fields': list(BACKEND_FIELDS)}
+    note = 'RKNNLite exposes no request timestamps' if name == 'rknn' else 'ORT profiler not enabled'
+    return {'namespace': name, 'unit': None, 'sync': 'unavailable', 'fields': [], 'note': note}
+
+
+def attach_backend_times(rows, events, warmup):
+    """Puts a context's profiler events on its measured rows, in call order.
+    The profiler saw warm-up + measured calls exactly; anything else is an
+    error, never a best-effort alignment."""
+    if len(events) != warmup + len(rows):
+        raise RuntimeError(f'{len(events)} profiler events for {warmup} warm-up + {len(rows)} measured calls')
+    for r, (ts, dur) in zip(rows, events[warmup:]):
+        r['backend_t_start_us'], r['backend_dur_us'] = ts, dur
+    return rows
 
 
 def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out):
@@ -147,6 +192,8 @@ def analyze(all_rows, config):
             'all_correct': all(m['all_correct'] for m in reps),
         }
     t = {a: by_arm[a]['median_throughput_rps'] for a in by_arm}
+    if config.get('backend') == 'ort':
+        return ort_analysis(all_rows, config, by_arm, t)
     base = t.get('arm1_core0')
     def ratio(arm):
         v = t.get(arm)
@@ -174,30 +221,60 @@ def analyze(all_rows, config):
     }
 
 
-def run_thread_execution(a, masks, x, ref):
+def ort_analysis(all_rows, config, by_arm, t):
+    """ORT contexts (#15): core masks were rejected, so the arm matrix holds
+    two conditions (one and two contexts); A/A pairs must agree. Profiler
+    durations stay in their own namespace, never combined with engine time."""
+    out = {'per_arm': by_arm,
+           'comparisons': {'scaling_2ctx_vs_1ctx': (t['arm3_core0_core1'] / t['arm1_core0']
+                                                     if t.get('arm1_core0') and 'arm3_core0_core1' in t else None),
+                           'aa_consistency': {k: (t[x] / t[y] if t.get(y) and x in t else None)
+                                              for k, (x, y) in AA_PAIRS.items()}},
+           'interpretation': [
+               'ORT CPU execution provider: host or board CPU work, never NPU performance.',
+               'NPU core masks were rejected (not applicable), so arms 1/2/4 are one condition (one '
+               'context) and arms 3/5 another (two contexts); aa_consistency compares them.',
+               'Throughput and latency are engine-namespace (host CLOCK_MONOTONIC) quantities.'],
+           'evidence_strength': 'host-observed only'}
+    if all(k in r for r in all_rows for k in BACKEND_FIELDS):
+        out['backend_namespace'] = {
+            'label': 'ORT profiler model_run durations, per-context profiler clock (us); not engine time',
+            'median_backend_dur_us': {arm: float(np.median([r['backend_dur_us'] for r in all_rows if r['arm'] == arm]))
+                                      for arm in config['arms']}}
+    return out
+
+
+def run_thread_execution(a, masks, x, ref, workdir):
     """One arm execution in this interpreter: a context per mask, warmed up
     in turn, then one worker thread each behind a barrier. Returns (rows,
-    the identity of every context)."""
-    backends = [benchmark.RknnBackend(a.model, m) for m in masks]
-    identities = [{k: getattr(b, k, None) for k in IDENTITY} for b in backends]
+    every context's identity and capabilities)."""
+    ids = [f'ctx{i}_core{m}' for i, m in enumerate(masks)]
+    profiles = [Path(workdir) / c / 'ort_profile' for c in ids] if a.backend_timestamps else [None] * len(ids)
+    for prof in filter(None, profiles):
+        prof.parent.mkdir(parents=True, exist_ok=True)
+    backends = [make_backend(a, m, prof) for m, prof in zip(masks, profiles)]
+    contexts = [{'context_id': c, **{k: getattr(b, k, None) for k in IDENTITY},
+                 'capabilities': b.capabilities(m, a.backend_timestamps)} for c, b, m in zip(ids, backends, masks)]
     try:
         for b in backends:
             for _ in range(a.warmup):
                 b.infer(x)
         barrier = threading.Barrier(len(backends))
         results = {}
-        threads = [threading.Thread(
-            target=worker,
-            args=(f'ctx{i}_core{m}', b, x, ref, a.requests, a.atol, a.rtol, barrier, results))
-            for i, (b, m) in enumerate(zip(backends, masks))]
+        threads = [threading.Thread(target=worker, args=(c, b, x, ref, a.requests, a.atol, a.rtol, barrier, results))
+                   for c, b in zip(ids, backends)]
         for th in threads: th.start()
         for th in threads: th.join()
+        errors = {c: v['error'] for c, v in results.items() if v['error']}
+        if errors or len(results) != len(backends):
+            raise RuntimeError(f'worker errors {errors or "(missing worker results)"}')
+        if a.backend_timestamps:
+            for c, b, ctx in zip(ids, backends, contexts):
+                ctx['profile_file'], events = b.profile_events()
+                attach_backend_times(results[c]['rows'], events, a.warmup)
     finally:
         for b in backends: b.close()
-    errors = {c: v['error'] for c, v in results.items() if v['error']}
-    if errors or len(results) != len(backends):
-        raise RuntimeError(f'worker errors {errors or "(missing worker results)"}')
-    return [r for v in results.values() for r in v['rows']], identities
+    return [r for c in ids for r in results[c]['rows']], contexts
 
 
 def run_process_execution(a, masks, workdir, cpus):
@@ -231,6 +308,10 @@ def main():
                    help='one Python process per context (#25); default: one thread per context')
     p.add_argument('--cpus', help='CPU affinity for this process and its workers (kernel cpu-list), verified')
     p.add_argument('--timeout', type=float, default=600, help='processes mode: per arm execution, seconds')
+    p.add_argument('--backend', choices=BACKENDS, default='rknn',
+                   help='rknn (NPU, RKNNLite; default) or ort (CPU ONNX Runtime contexts, #15)')
+    p.add_argument('--backend-timestamps', action='store_true',
+                   help='ort: record ORT profiler model_run times per request, in their own namespace')
     a = p.parse_args()
     out = Path(a.out)
 
@@ -241,6 +322,8 @@ def main():
         print(json.dumps(analyze(rows, config)['comparisons'], indent=2))
         return
 
+    if backend_args_error(a):
+        p.error(backend_args_error(a))
     cpus_requested, cpus_allowed = benchmark.pin(a)     # before any context or worker starts
     out.mkdir(parents=True, exist_ok=True)
     mode = 'processes' if a.processes else 'threads'
@@ -248,10 +331,11 @@ def main():
     ref = np.asarray(np.load(a.reference, allow_pickle=False), dtype=np.float32).reshape(-1)
     config = {'arms': list(ARMS), 'arm_masks': ARMS, 'requests_per_context': a.requests,
               'warmup_per_context': a.warmup, 'repeats': a.repeats, 'seed': a.seed,
-              'atol': a.atol, 'rtol': a.rtol, 'execution_mode': mode}
+              'atol': a.atol, 'rtol': a.rtol, 'execution_mode': mode, 'backend': a.backend,
+              'backend_timestamps': a.backend_timestamps}
     rng = random.Random(a.seed)
     all_rows, order_log, executions = [], [], []
-    identities = set()
+    identities, capabilities = set(), {}
     load_pre = benchmark.loadavg()
     for repeat in range(a.repeats):
         order = list(ARMS)
@@ -259,14 +343,14 @@ def main():
         order_log.append(order)
         for arm in order:
             try:
+                workdir = out / 'logs' / f'r{repeat}_{arm}'
                 if a.processes:
-                    rows, records = run_process_execution(a, ARMS[arm], out / 'logs' / f'r{repeat}_{arm}',
-                                                          cpus_requested)
-                    executions.append({'arm': arm, 'repeat': repeat, 'processes': records})
-                    identities |= {json.dumps({k: r[k] for k in IDENTITY}, sort_keys=True) for r in records}
+                    rows, contexts = run_process_execution(a, ARMS[arm], workdir, cpus_requested)
+                    executions.append({'arm': arm, 'repeat': repeat, 'processes': contexts})
                 else:
-                    rows, ids = run_thread_execution(a, ARMS[arm], x, ref)
-                    identities |= {json.dumps(i, sort_keys=True) for i in ids}
+                    rows, contexts = run_thread_execution(a, ARMS[arm], x, ref, workdir)
+                identities |= {json.dumps({k: c[k] for k in IDENTITY}, sort_keys=True) for c in contexts}
+                capabilities.setdefault(arm, set()).add(json.dumps([c['capabilities'] for c in contexts]))
             except (RuntimeError, SystemExit) as e:
                 raise SystemExit(f'FAIL: {arm} repeat {repeat}: {e} — experiment aborted, '
                                  'partial evidence not written')
@@ -276,8 +360,10 @@ def main():
     if len(identities) != 1:
         raise SystemExit(f'FAIL: loaded runtime not uniform across contexts: {sorted(identities)}')
     backend_identity = json.loads(identities.pop())
+    if any(len(v) != 1 for v in capabilities.values()):
+        raise SystemExit('FAIL: negotiated capabilities differ between repeats of an arm')
 
-    run = {'schema_version': 'multicontext-0.2',  # 0.2: execution_mode, executions, cpus
+    run = {'schema_version': 'multicontext-0.3',  # 0.2: execution_mode, executions, cpus; 0.3: clocks, capabilities, backend
            'utc': datetime.now(timezone.utc).isoformat(),
            'run_id': uuid.uuid4().hex,
            **benchmark.git_provenance(),
@@ -291,22 +377,35 @@ def main():
            'input_sha256': benchmark.sha(a.input), 'reference_sha256': benchmark.sha(a.reference),
            'clock': 'time.perf_counter_ns',
            'clock_info': str(time.get_clock_info('perf_counter')),
+           'clocks': {'engine': engine.engine_clock(), 'backend': backend_clock(a.backend, a.backend_timestamps)},
+           'capabilities': {
+               'run': [engine.capability('cpu_affinity', cpus_requested, cpus_allowed if cpus_requested else None),
+                       engine.capability('submission_mode', mode, mode),
+                       engine.capability('engine_timestamps', True, 'engine')],
+               'per_arm_contexts': {arm: json.loads(v.pop()) for arm, v in capabilities.items()}},
            'arm_order_per_repeat': order_log,
            'configuration': config,
            'cpus_requested': cpus_requested, 'cpus_allowed': cpus_allowed,
            'executions': executions if a.processes else None,
            'coverage': {
-               'request_latency': 'host wall time, submit..complete per request',
+               'request_latency': ('host wall time, submit..complete per request'
+                                   + ('; includes ORT profiler bookkeeping (--backend-timestamps), so not a '
+                                      'timing baseline' if a.backend_timestamps else '')),
                'host_observed_overlap': 'derived from host request intervals',
-               'device_core_execution': 'NOT observed',
-               'accepted_core_mask': 'NOT exposed by runtime (G0)',
+               **({'device_core_execution': 'NOT observed', 'accepted_core_mask': 'NOT exposed by runtime (G0)',
+                   'backend_timestamps': 'NOT available (RKNNLite exposes none)'} if a.backend == 'rknn' else
+                  {'npu_execution': 'not applicable: ORT CPU contexts; NOT NPU performance',
+                   'accepted_core_mask': 'not applicable: every core-mask request rejected (CPU EP)',
+                   'backend_timestamps': ('ORT profiler model_run times, per-context epoch, own namespace'
+                                          if a.backend_timestamps else 'NOT recorded')}),
                'gil_serialization': ('not applicable: one interpreter per context' if a.processes
                                      else 'NOT independently measured')},
            'notes': [
                'core masks are REQUESTED values; the runtime may substitute '
                'silently and exposes no accepted-mask query (G0)',
-               'timestamps are host engine-namespace only; no backend/device '
-               'timestamps are recorded or implied',
+               't_*_ns are engine-namespace (host CLOCK_MONOTONIC); backend-namespace fields, '
+               'where present, are declared in clocks and never combined with engine time; '
+               'no device timestamps are recorded or implied',
                'per-request validation runs after each context stream '
                'completes, outside submit..complete windows and outside the '
                'throughput window boundaries it measures']}
