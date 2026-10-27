@@ -480,6 +480,10 @@ def main():
     p.add_argument('--backend', default='rknn', help=argparse.SUPPRESS)
     p.add_argument('--backend-timestamps', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()
+    if a.worker:
+        from multicontext_experiment import backend_args_error
+        if backend_args_error(a):
+            p.error(backend_args_error(a))
     if a.worker or not a.reanalyze:
         import benchmark  # provenance helpers + tolerance defaults (imports NumPy)
         a.atol = benchmark.RKNN_DEFAULT_ATOL if a.atol is None else a.atol

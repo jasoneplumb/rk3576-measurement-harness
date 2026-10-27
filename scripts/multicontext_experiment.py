@@ -73,6 +73,14 @@ def make_backend(a, mask, profile_prefix=None):
     return benchmark.RknnBackend(a.model, mask)
 
 
+def backend_args_error(a):
+    """Why a backend/flag combination cannot run, or None. Shared by every
+    entry point that accepts --backend-timestamps (#15)."""
+    if getattr(a, 'backend_timestamps', False) and getattr(a, 'backend', 'rknn') != 'ort':
+        return '--backend-timestamps: RKNNLite exposes no request timestamps (ort only)'
+    return None
+
+
 def backend_clock(name, timestamps):
     """The backend namespace's declaration for run.json clocks."""
     if name == 'ort' and timestamps:
@@ -314,8 +322,8 @@ def main():
         print(json.dumps(analyze(rows, config)['comparisons'], indent=2))
         return
 
-    if a.backend_timestamps and a.backend != 'ort':
-        p.error('--backend-timestamps: RKNNLite exposes no request timestamps (ort only)')
+    if backend_args_error(a):
+        p.error(backend_args_error(a))
     cpus_requested, cpus_allowed = benchmark.pin(a)     # before any context or worker starts
     out.mkdir(parents=True, exist_ok=True)
     mode = 'processes' if a.processes else 'threads'
