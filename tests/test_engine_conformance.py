@@ -268,6 +268,18 @@ if __name__ == '__main__':
     unittest.main()
 
 
+def fake_rknn(d):
+    """The fake RKNNLite package and an RKNN-shaped input/reference in d;
+    returns the environment that puts the fake on the engine's path."""
+    (d / 'fake' / 'rknnlite').mkdir(parents=True, exist_ok=True)
+    (d / 'fake' / 'rknnlite' / '__init__.py').write_text('')
+    (d / 'fake' / 'rknnlite' / 'api.py').write_text(FAKE_RKNNLITE)
+    (d / 'm.rknn').write_bytes(b'x')
+    np.save(d / 'xr.npy', np.zeros((1, 3, 4, 4), np.float32))
+    np.save(d / 'refr.npy', np.zeros((1, 4), np.float32))
+    return {**os.environ, 'PYTHONPATH': str(d / 'fake')}
+
+
 @unittest.skipUnless(hasattr(os, 'sched_getaffinity'), 'needs Linux')
 class SecondBackend(unittest.TestCase):
     """#15: the same engine with ORT contexts, in both execution modes, with
@@ -293,6 +305,15 @@ class SecondBackend(unittest.TestCase):
             run.update(git_commit='0' * 40, git_dirty=False)          # isolate from the test checkout's state
             (out / 'run.json').write_text(json.dumps(run))
             cls.runs[mode] = out
+        env = fake_rknn(d)
+        cls.rknn = d / 'rknn_threads'
+        subprocess.run([sys.executable, str(ROOT / 'scripts' / 'multicontext_experiment.py'), '--model',
+                        str(d / 'm.rknn'), '--input', str(d / 'xr.npy'), '--reference', str(d / 'refr.npy'),
+                        '--requests', '4', '--warmup', '1', '--repeats', '1', '--out', str(cls.rknn)],
+                       check=True, capture_output=True, env=env, timeout=300)
+        run = json.loads((cls.rknn / 'run.json').read_text())
+        run.update(git_commit='0' * 40, git_dirty=False)
+        (cls.rknn / 'run.json').write_text(json.dumps(run))
 
     @classmethod
     def tearDownClass(cls):
@@ -354,16 +375,10 @@ class SecondBackend(unittest.TestCase):
     def test_rknn_declares_no_backend_clock_and_unknown_masks(self):
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
-            (d / 'fake' / 'rknnlite').mkdir(parents=True)
-            (d / 'fake' / 'rknnlite' / '__init__.py').write_text('')
-            (d / 'fake' / 'rknnlite' / 'api.py').write_text(FAKE_RKNNLITE)
-            (d / 'm.rknn').write_bytes(b'x')
-            np.save(d / 'x.npy', np.zeros((1, 3, 4, 4), np.float32))
-            np.save(d / 'ref.npy', np.zeros((1, 4), np.float32))
+            env = fake_rknn(d)
             base = [sys.executable, str(ROOT / 'scripts' / 'multicontext_experiment.py'), '--model', str(d / 'm.rknn'),
-                    '--input', str(d / 'x.npy'), '--reference', str(d / 'ref.npy'), '--requests', '4', '--warmup', '1',
+                    '--input', str(d / 'xr.npy'), '--reference', str(d / 'refr.npy'), '--requests', '4', '--warmup', '1',
                     '--repeats', '1']
-            env = {**os.environ, 'PYTHONPATH': str(d / 'fake')}
             refused = subprocess.run(base + ['--backend-timestamps', '--out', str(d / 'r0')], capture_output=True,
                                      text=True, env=env)
             self.assertNotEqual(refused.returncode, 0)
@@ -386,3 +401,26 @@ class SecondBackend(unittest.TestCase):
                     for caps in ctxs for c in caps if c['name'] == 'core_mask'}
         self.assertEqual(statuses, {'unknown'})
         self.assertEqual(run['schema_version'], 'multicontext-0.3')
+
+    def test_promotion_checklist_on_both_backends(self):
+        report = engine.promotion([self.rknn, *self.runs.values()], analyze)
+        verdict = {k: v['pass'] for k, v in report['items'].items()}
+        self.assertEqual(verdict, {'1_timestamps_unambiguous_both_backends': True,
+                                   '2_cross_domain_prevented_by_metadata': True,
+                                   '3_event_boundaries_blocking_and_nonblocking': False,
+                                   '4_conformance_both_backends': True})
+        self.assertFalse(report['promote'])                          # v0.1 has no non-blocking submission
+        self.assertFalse(report['items']['3_event_boundaries_blocking_and_nonblocking']['detail']['nonblocking_present'])
+        decl = {r['backend'] + '/' + r['mode']: r for r in report['runs']}
+        self.assertEqual(decl['rknn/threads']['core_mask_status'], ['unknown'])
+        self.assertEqual(decl['rknn/threads']['backend_clock_sync'], 'unavailable')
+        self.assertEqual(decl['ort/processes']['core_mask_status'], ['rejected'])
+        self.assertEqual(decl['ort/processes']['backend_timestamps_status'], ['accepted'])
+        self.assertTrue(decl['ort/processes']['backend_times_complete_and_ordered'])
+        self.assertEqual(decl['ort/processes']['worker_clocks'], ['clock_gettime(CLOCK_MONOTONIC)'])
+        self.assertEqual(decl['ort/processes']['workers'], 7 * 2)        # 7 contexts x 2 repeats
+
+    def test_promotion_needs_both_backends(self):
+        report = engine.promotion(list(self.runs.values()), analyze)  # ORT only
+        self.assertFalse(report['items']['1_timestamps_unambiguous_both_backends']['pass'])
+        self.assertFalse(report['items']['4_conformance_both_backends']['pass'])

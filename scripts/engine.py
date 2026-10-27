@@ -21,7 +21,10 @@ The pieces of the designed interface that the harness implements today:
   run.json / requests.jsonl / analysis.json and the timing semantics of its
   rows. Stdlib only, so it runs anywhere the artifacts are.
 
-  check DIR [DIR ...]   report conformance problems; exit nonzero on any
+  check DIR [DIR ...]       report conformance problems; exit nonzero on any
+  promotion DIR [DIR ...]   evaluate #15's schema-promotion checklist over runs of
+                            both backends; prints the verdict per item (an
+                            evaluation, not a gate: exit 0 either way)
 """
 import argparse
 import json
@@ -237,17 +240,139 @@ def check_run_dir(d, reanalyze=None):
     return [f'{d}: {m}' for m in out]
 
 
+# --- schema promotion (#15) --------------------------------------------------------
+
+BACKENDS = ('rknn', 'ort')
+BLOCKING_MODES = ('threads', 'processes')     # per request, both block in submit..collect
+NONBLOCKING_MODES = ()                        # v0.1 implements none (RKNN async_mode is #21)
+
+
+def promotion(dirs, reanalyze=None):
+    """#15's checklist: the clock-namespace convention becomes schema only if
+    every item passes, over runs of both backends.
+      1 timestamps with unambiguous provenance in both backends: every run
+        declares the engine clock and a backend clock, every timestamp field
+        in its rows is declared exactly once, and at least one backend
+        actually emits backend-namespace timestamps (else that half of the
+        convention is untested);
+      2 cross-domain arithmetic prevented by metadata: field ownership is
+        disjoint across namespaces in every run, and a context-scoped
+        backend clock is declared per context;
+      3 event boundaries survive blocking and non-blocking submission: each
+        kind of submission is present and conforms;
+      4 the conformance suite validates both backends' artifacts."""
+    runs = []
+    for d in dirs:
+        run = json.loads((Path(d) / 'run.json').read_text())
+        rows = [json.loads(line) for line in (Path(d) / 'requests.jsonl').read_text().splitlines() if line.strip()]
+        cfg = run.get('configuration', {})
+        runs.append({'dir': str(d), 'run': run, 'rows': rows, 'backend': cfg.get('backend', 'rknn'),
+                     'mode': cfg.get('execution_mode', 'threads'), 'problems': check_run_dir(d, reanalyze)})
+    backends = {r['backend'] for r in runs}
+
+    def item1():
+        detail = {}
+        for r in runs:
+            clocks = r['run'].get('clocks') or {}
+            declared = declared_fields(r['run'])
+            used = {k for row in r['rows'] for k in row if timestamp_like(k)}
+            detail[r['dir']] = {'engine': (clocks.get('engine') or {}).get('implementation'),
+                                'backend_sync': (clocks.get('backend') or {}).get('sync'),
+                                'undeclared': sorted(used - set(declared)),
+                                'backend_fields_emitted': sorted(set((clocks.get('backend') or {}).get('fields', []))
+                                                                 & {k for row in r['rows'] for k in row})}
+        ok = (backends >= set(BACKENDS)
+              and all(v['engine'] and v['backend_sync'] and not v['undeclared'] for v in detail.values())
+              and any(v['backend_fields_emitted'] for v in detail.values()))
+        return ok, detail
+
+    def item2():
+        detail = {}
+        for r in runs:
+            clocks = r['run'].get('clocks') or {}
+            owners = {}
+            for name, c in clocks.items():
+                for f in c.get('fields', []):
+                    owners.setdefault(f, []).append(name)
+            backend = clocks.get('backend') or {}
+            per_context = backend.get('scope') != 'context' or '<context_id>' in backend.get('namespace', '')
+            detail[r['dir']] = {'shared_fields': sorted(f for f, o in owners.items() if len(o) > 1),
+                                'context_scoped_namespace_ok': per_context, 'clocks_declared': bool(clocks)}
+        return all(v['clocks_declared'] and not v['shared_fields'] and v['context_scoped_namespace_ok']
+                   for v in detail.values()), detail
+
+    def item3():
+        modes = {b: sorted({r['mode'] for r in runs if r['backend'] == b}) for b in sorted(backends)}
+        blocking = any(m in BLOCKING_MODES for ms in modes.values() for m in ms)
+        nonblocking = any(m in NONBLOCKING_MODES for ms in modes.values() for m in ms)
+        return blocking and nonblocking, {'modes_by_backend': modes, 'blocking_present': blocking,
+                                          'nonblocking_present': nonblocking,
+                                          'note': 'v0.1 implements no non-blocking submission '
+                                                  '(RKNN async_mode is #21; ORT run_async is unused)'}
+
+    def item4():
+        detail = {r['dir']: r['problems'] for r in runs}
+        return backends >= set(BACKENDS) and not any(detail.values()), {
+            'backends': sorted(backends), 'problems': {k: v for k, v in detail.items() if v}}
+
+    items = {}
+    for name, fn in (('1_timestamps_unambiguous_both_backends', item1),
+                     ('2_cross_domain_prevented_by_metadata', item2),
+                     ('3_event_boundaries_blocking_and_nonblocking', item3),
+                     ('4_conformance_both_backends', item4)):
+        ok, detail = fn()
+        items[name] = {'pass': bool(ok), 'detail': detail}
+    return {'items': items, 'promote': all(v['pass'] for v in items.values()),
+            'runs': [{'dir': r['dir'], 'backend': r['backend'], 'mode': r['mode'], **declarations(r['run'], r['rows'])}
+                     for r in runs]}
+
+
+def declarations(run, rows):
+    """What a run declared about itself: negotiated capability statuses over
+    all contexts, the backend clock, worker clocks and CPUs (process mode),
+    and whether backend timestamps, where declared, are on every row and in
+    call order within each context."""
+    contexts = [caps for arm in (run.get('capabilities') or {}).get('per_arm_contexts', {}).values() for caps in arm]
+
+    def statuses(name):
+        return sorted({c['status'] for caps in contexts for c in caps if c['name'] == name})
+    workers = [w for e in (run.get('executions') or []) for w in e['processes']]
+    fields = ((run.get('clocks') or {}).get('backend') or {}).get('fields', [])
+    ordered = None
+    if fields:
+        by = {}
+        for r in rows:
+            by.setdefault((r['arm'], r['repeat'], r['context_id']), []).append(r)
+        ordered = all(all(f in r for f in fields) for r in rows) and all(
+            [r['backend_t_start_us'] for r in sorted(v, key=lambda r: r['seq'])]
+            == sorted(r['backend_t_start_us'] for r in v) for v in by.values())
+    return {'core_mask_status': statuses('core_mask'), 'backend_timestamps_status': statuses('backend_timestamps'),
+            'backend_clock_sync': ((run.get('clocks') or {}).get('backend') or {}).get('sync'),
+            'workers': len(workers), 'worker_clocks': sorted({w['clock'] for w in workers}),
+            'worker_cpus': sorted({json.dumps(w['cpus_allowed']) for w in workers}),
+            'backend_times_complete_and_ordered': ordered}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('cmd', choices=['check'])
+    p.add_argument('cmd', choices=['check', 'promotion'])
     p.add_argument('dirs', nargs='+')
     p.add_argument('--reanalyze', action='store_true',
                    help='also require analysis.json == multicontext_experiment.analyze(rows) (needs NumPy)')
+    p.add_argument('--out', help='promotion: also write the full report as JSON')
     a = p.parse_args()
     reanalyze = None
     if a.reanalyze:
         from multicontext_experiment import analyze
         reanalyze = analyze
+    if a.cmd == 'promotion':
+        report = promotion(a.dirs, reanalyze)
+        if a.out:
+            Path(a.out).write_text(json.dumps(report, indent=2) + '\n')
+        for name, v in report['items'].items():
+            print(f"{'PASS' if v['pass'] else 'FAIL'}  {name}")
+        print(f"promote clock-namespace metadata to schema: {'YES' if report['promote'] else 'NO'}")
+        return
     problems = [m for d in a.dirs for m in check_run_dir(d, reanalyze)]
     for m in problems:
         print(m)
