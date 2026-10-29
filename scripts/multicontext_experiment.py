@@ -28,7 +28,9 @@ Execution modes (#25), recorded as configuration.execution_mode:
   them into the same requests.jsonl, so analysis is mode-agnostic. All
   processes' perf_counter_ns must be CLOCK_MONOTONIC (one host namespace).
 --cpus pins this process (and every worker it starts) before any context
-loads, verified via Cpus_allowed_list.
+loads, verified via Cpus_allowed_list. --record-placement (#44) reads each
+worker's CPU and the CPU/DDR/NPU frequencies just before and just after every
+call (benchmark.Placement), in both modes, outside the timed interval.
 
 Outputs in --out: run.json, requests.jsonl, analysis.json (processes mode
 also logs/ with each worker's shard, identity and stdout). analysis.json is
@@ -103,9 +105,13 @@ def attach_backend_times(rows, events, warmup):
     return rows
 
 
-def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out):
+def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out, placement=None):
     """Measured stream for one context. Validation happens after the loop so
     throughput is not inflated by host-side checking inside the stream.
+    placement (a benchmark.Placement, optional, #44) is read just before and
+    just after each call: outside the t_submit..t_complete interval, so
+    latency_us is unaffected, but between the stream's calls, so the arm's
+    host window (throughput) carries the probe cost.
     Exceptions are captured, never swallowed: Thread.join() does not re-raise,
     and a missing context would silently distort every arm comparison. The
     barrier wait is bounded so one crashed worker breaks the barrier for all
@@ -114,14 +120,18 @@ def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out):
         barrier.wait(timeout=60)
         recs = []
         for seq in range(n):
+            before = placement() if placement else None     # outside t_submit..t_complete
             t0 = time.perf_counter_ns()
             actual = backend.infer(x)
             t1 = time.perf_counter_ns()
-            recs.append((seq, t0, t1, np.asarray(actual, dtype=np.float32).reshape(-1)))
+            after = placement() if placement else None      # outside t_submit..t_complete
+            recs.append((seq, t0, t1, before, after, np.asarray(actual, dtype=np.float32).reshape(-1)))
         out[ctx_id] = {'error': None, 'rows': [
             {'context_id': ctx_id, 'seq': seq, 't_submit_ns': t0, 't_complete_ns': t1,
-             'latency_us': (t1 - t0) / 1000, **benchmark.evaluate(flat, ref, atol, rtol)}
-            for seq, t0, t1, flat in recs]}
+             'latency_us': (t1 - t0) / 1000, **benchmark.evaluate(flat, ref, atol, rtol),
+             **({f'{k}_before': v for k, v in before.items()} if before else {}),
+             **({f'{k}_after': v for k, v in after.items()} if after else {})}
+            for seq, t0, t1, before, after, flat in recs]}
     except Exception as e:
         out[ctx_id] = {'error': f'{type(e).__name__}: {e}', 'rows': []}
 
@@ -255,13 +265,16 @@ def run_thread_execution(a, masks, x, ref, workdir):
     backends = [make_backend(a, m, prof) for m, prof in zip(masks, profiles)]
     contexts = [{'context_id': c, **{k: getattr(b, k, None) for k in IDENTITY},
                  'capabilities': b.capabilities(m, a.backend_timestamps)} for c, b, m in zip(ids, backends, masks)]
+    # one probe for all workers: /proc/thread-self resolves per calling thread
+    placement = benchmark.Placement() if a.record_placement else None
     try:
         for b in backends:
             for _ in range(a.warmup):
                 b.infer(x)
         barrier = threading.Barrier(len(backends))
         results = {}
-        threads = [threading.Thread(target=worker, args=(c, b, x, ref, a.requests, a.atol, a.rtol, barrier, results))
+        threads = [threading.Thread(target=worker,
+                                    args=(c, b, x, ref, a.requests, a.atol, a.rtol, barrier, results, placement))
                    for c, b in zip(ids, backends)]
         for th in threads: th.start()
         for th in threads: th.join()
@@ -312,6 +325,10 @@ def main():
                    help='rknn (NPU, RKNNLite; default) or ort (CPU ONNX Runtime contexts, #15)')
     p.add_argument('--backend-timestamps', action='store_true',
                    help='ort: record ORT profiler model_run times per request, in their own namespace')
+    p.add_argument('--record-placement', action='store_true',
+                   help="per request, outside the t_submit..t_complete interval: the worker thread's CPU, "
+                        "its cpufreq policy's current frequency, and the DDR and NPU devfreq, before and "
+                        'after the call (#44)')
     a = p.parse_args()
     out = Path(a.out)
 
@@ -332,7 +349,7 @@ def main():
     config = {'arms': list(ARMS), 'arm_masks': ARMS, 'requests_per_context': a.requests,
               'warmup_per_context': a.warmup, 'repeats': a.repeats, 'seed': a.seed,
               'atol': a.atol, 'rtol': a.rtol, 'execution_mode': mode, 'backend': a.backend,
-              'backend_timestamps': a.backend_timestamps}
+              'backend_timestamps': a.backend_timestamps, 'record_placement': a.record_placement}
     rng = random.Random(a.seed)
     all_rows, order_log, executions = [], [], []
     identities, capabilities = set(), {}
@@ -363,7 +380,8 @@ def main():
     if any(len(v) != 1 for v in capabilities.values()):
         raise SystemExit('FAIL: negotiated capabilities differ between repeats of an arm')
 
-    run = {'schema_version': 'multicontext-0.3',  # 0.2: execution_mode, executions, cpus; 0.3: clocks, capabilities, backend
+    run = {'schema_version': 'multicontext-0.4',  # 0.2: execution_mode, executions, cpus; 0.3: clocks,
+           # capabilities, backend; 0.4: per-request placement (--record-placement, #44)
            'utc': datetime.now(timezone.utc).isoformat(),
            'run_id': uuid.uuid4().hex,
            **benchmark.git_provenance(),
@@ -392,6 +410,13 @@ def main():
                                    + ('; includes ORT profiler bookkeeping (--backend-timestamps), so not a '
                                       'timing baseline' if a.backend_timestamps else '')),
                'host_observed_overlap': 'derived from host request intervals',
+               'cpu_placement': ("per request: the worker thread's CPU before and after the call, read "
+                                 'outside the t_submit..t_complete interval; migration inside the call '
+                                 'is not observed' if a.record_placement else 'NOT recorded'),
+               'cpu_ddr_npu_frequency': ("per request: that CPU policy's scaling_cur_freq and the DDR/NPU "
+                                         'devfreq cur_freq before and after the call (governors '
+                                         'uncontrolled, recorded, never set)'
+                                         if a.record_placement else 'NOT recorded'),
                **({'device_core_execution': 'NOT observed', 'accepted_core_mask': 'NOT exposed by runtime (G0)',
                    'backend_timestamps': 'NOT available (RKNNLite exposes none)'} if a.backend == 'rknn' else
                   {'npu_execution': 'not applicable: ORT CPU contexts; NOT NPU performance',
@@ -408,7 +433,10 @@ def main():
                'no device timestamps are recorded or implied',
                'per-request validation runs after each context stream '
                'completes, outside submit..complete windows and outside the '
-               'throughput window boundaries it measures']}
+               'throughput window boundaries it measures']
+           + (['--record-placement probes sit between measured calls: latency_us is '
+               'unaffected, but each arm execution\'s host window (throughput) includes '
+               'the probe cost'] if a.record_placement else [])}
     (out / 'run.json').write_text(json.dumps(run, indent=2) + '\n')
     (out / 'requests.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in all_rows))
     analysis = analyze(all_rows, config)
