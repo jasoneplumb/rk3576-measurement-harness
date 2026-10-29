@@ -350,6 +350,7 @@ def worker_main(a):
     clock = time.get_clock_info('perf_counter')
     shard = Path(a.shard_dir)
     backend = make_backend(a, a.core_mask, shard / 'ort_profile' if a.backend_timestamps else None)
+    placement = benchmark.Placement() if a.record_placement else None
     x = np.load(a.input, allow_pickle=False).astype(np.float32)
     ref = np.asarray(np.load(a.reference, allow_pickle=False), dtype=np.float32).reshape(-1)
     profile_file = None
@@ -357,7 +358,7 @@ def worker_main(a):
         for _ in range(a.warmup):
             backend.infer(x)
         out = {}
-        worker(a.ctx_id, backend, x, ref, a.requests, a.atol, a.rtol, StdinBarrier(), out)
+        worker(a.ctx_id, backend, x, ref, a.requests, a.atol, a.rtol, StdinBarrier(), out, placement)
         if a.backend_timestamps and not out[a.ctx_id]['error']:
             profile_file, events = backend.profile_events()
             attach_backend_times(out[a.ctx_id]['rows'], events, a.warmup)
@@ -391,6 +392,8 @@ def run_python_execution(a, masks, workdir, timeout, ctx_prefix='proc', id_key='
                '--shard-dir', str(d), '--backend', getattr(a, 'backend', 'rknn')]
         if getattr(a, 'backend_timestamps', False):
             cmd.append('--backend-timestamps')
+        if getattr(a, 'record_placement', False):
+            cmd.append('--record-placement')
         ready = threading.Event()
         p = {'proc_id': pid_, 'mask': m, 'dir': d, 'lines': [], 'ready': ready}
         p['popen'] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -479,6 +482,7 @@ def main():
     p.add_argument('--shard-dir', help=argparse.SUPPRESS)
     p.add_argument('--backend', default='rknn', help=argparse.SUPPRESS)
     p.add_argument('--backend-timestamps', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--record-placement', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()
     if a.worker or not a.reanalyze:     # every path that builds a context (--reanalyze stays stdlib-only)
         from multicontext_experiment import backend_args_error

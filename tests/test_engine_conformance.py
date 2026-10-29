@@ -400,7 +400,7 @@ class SecondBackend(unittest.TestCase):
         statuses = {c['status'] for ctxs in run['capabilities']['per_arm_contexts'].values()
                     for caps in ctxs for c in caps if c['name'] == 'core_mask'}
         self.assertEqual(statuses, {'unknown'})
-        self.assertEqual(run['schema_version'], 'multicontext-0.3')
+        self.assertEqual(run['schema_version'], 'multicontext-0.4')
 
     def test_promotion_checklist_on_both_backends(self):
         report = engine.promotion([self.rknn, *self.runs.values()], analyze)
