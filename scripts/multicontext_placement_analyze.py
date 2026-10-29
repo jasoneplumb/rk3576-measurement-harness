@@ -19,7 +19,12 @@ SEPARATE, CONTROL, SINGLE = 'arm3_core0_core1', 'arm5_core0_core0_control', 'arm
 MODES = ('threads', 'processes')
 A53, A72 = frozenset(range(0, 4)), frozenset(range(4, 8))   # RK3576: CPUs 0-3 A53, 4-7 A72
 BOARD_CPUS = A53 | A72
-RUNTIME_PATH = '/usr/lib/librknnrt.so'
+REGISTERED_SHA256 = {       # the artifacts the pre-registration pins (as resnet50_bimodality_analyze)
+    'model_sha256': '0f754bf5fd0e6146c0a2c9a74e35dd5a9d2ec1d64cc23bc700ad90d51b6df120',
+    'input_sha256': 'e912d821e6d8c0f11b968f91c443a28cd2164856aae7722551bba5a0f86a394c',
+    'reference_sha256': 'd1ea19f0c757a0d8f275942775493e15e6816e4ce1fbd3457c00e8c9ab3c405e'}
+RUNTIME_LIBRARY = {'path': '/usr/lib/librknnrt.so',
+                   'sha256': 'd31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8'}
 PLACEMENT_FIELDS = ('cpu_before', 'cpu_khz_before', 'ddr_hz_before', 'npu_hz_before',
                     'cpu_after', 'cpu_khz_after', 'ddr_hz_after', 'npu_hz_after')
 # registered rules (fixed in the pre-registration)
@@ -79,6 +84,7 @@ def invocation(d):
         'unpinned': run.get('cpus_requested') is None,
         'record_placement': config.get('record_placement') is True,
         'placement_complete': placement_complete(rows),
+        'artifacts_registered': all(run.get(k) == v for k, v in REGISTERED_SHA256.items()),
         'runtime_library': (run['backend'] or {}).get('runtime_library'),
         'workers': len(procs),
         'workers_monotonic': all(p['clock'] == 'clock_gettime(CLOCK_MONOTONIC)' for p in procs),
@@ -90,7 +96,7 @@ def invocation(d):
         integrity['all_correct'] and integrity['requests'] == expected_requests
         and integrity['git_dirty'] is False and integrity['unpinned']
         and integrity['record_placement'] and integrity['placement_complete']
-        and (integrity['runtime_library'] or {}).get('path') == RUNTIME_PATH
+        and integrity['artifacts_registered'] and integrity['runtime_library'] == RUNTIME_LIBRARY
         and integrity['protocol'] == (30, 200, 3, 0.06, 0.0)
         and (mode == 'threads' or (integrity['workers_monotonic']
                                    and integrity['workers'] == contexts_per_repeat * 3)))

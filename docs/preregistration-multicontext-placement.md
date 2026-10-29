@@ -130,7 +130,9 @@ passes; P3 pools both passes. Missing evidence is a FAIL.
   - unpinned (`cpus_requested: null`), `record_placement: true`, and every
     row carrying all eight placement fields with `cpu_before`/`cpu_after`
     integers in 0–7;
-  - runtime `/usr/lib/librknnrt.so`;
+  - model/input/reference SHA256 equal to the registered values above, and
+    the loaded runtime exactly `/usr/lib/librknnrt.so` with the registered
+    SHA256 (the full hashes are pinned in the analyzer);
   - the registered protocol (30 / 200 / 3, atol 0.06, rtol 0);
   - in processes mode, 21 workers per invocation, every one on
     `CLOCK_MONOTONIC`.

@@ -174,6 +174,7 @@ class EnginePlacementModes(unittest.TestCase):
             self.assertEqual(sorted(rec['a53_fraction']), ['ctx0_core0', 'ctx1_core1'])
             self.assertTrue(inv['integrity']['record_placement'])
             self.assertTrue(inv['integrity']['unpinned'])
+            self.assertFalse(inv['integrity']['artifacts_registered'])  # fake model, not the pinned ResNet50
             self.assertFalse(inv['integrity']['valid'])     # 6 requests x 1 repeat is not the registered protocol
 
 
