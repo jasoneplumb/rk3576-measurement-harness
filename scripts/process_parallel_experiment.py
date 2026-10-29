@@ -484,6 +484,10 @@ def main():
     p.add_argument('--backend-timestamps', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--record-placement', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()
+    if a.record_placement and not a.worker:
+        # worker-internal (multicontext_experiment --processes): this orchestrator's own run.json
+        # does not declare placement in config/coverage, so recording it here would contradict G5
+        p.error('--record-placement is worker-internal; use multicontext_experiment.py --record-placement')
     if a.worker or not a.reanalyze:     # every path that builds a context (--reanalyze stays stdlib-only)
         from multicontext_experiment import backend_args_error
         if backend_args_error(a):

@@ -155,6 +155,15 @@ class EnginePlacementModes(unittest.TestCase):
                             '--out', str(out)], check=True, capture_output=True, env=self.env)
             self.assertEqual((out / 'analysis.json').read_text(), before, mode)
 
+    def test_orchestrator_rejects_worker_internal_flag(self):
+        # process_parallel_experiment's own run.json never declares placement in
+        # config/coverage, so its orchestrator path must refuse the flag (G5)
+        p = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'process_parallel_experiment.py'),
+                            '--engine', 'python', '--record-placement'],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn('worker-internal', p.stderr)
+
     def test_analyzer_reads_both_modes(self):
         for mode, (out, run, _) in self.runs.items():
             inv = invocation(out)
