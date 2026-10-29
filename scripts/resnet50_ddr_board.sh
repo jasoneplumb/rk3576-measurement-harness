@@ -38,8 +38,9 @@ DDR_FLOOR=534000000           # the lowest dmc level: writing min_freq to it is 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 log() { echo "$(date -u +%FT%TZ) $*" >> "$STATE/progress.log"; }
 no_benchmark() { pgrep -f "[s]cripts/benchmark.py" > /dev/null && fail "a benchmark is running" || true; }
-sysfs_write() {   # $1: value, $2: file — the only writes this protocol makes, all via sudo -n
-  echo "$1" | sudo -n tee "$2" > /dev/null || fail "cannot write $1 to $2"
+sysfs_write() {   # $1: value, $2: file — the only writes this protocol makes, all via sudo -n.
+  # Returns nonzero instead of exiting, so one failing arm cannot abort the schedule.
+  echo "$1" | sudo -n tee "$2" > /dev/null || { echo "FAIL: cannot write $1 to $2" >&2; return 1; }
 }
 
 save_originals() {            # once, before the first change; plain files so restore needs no parser
@@ -50,21 +51,23 @@ save_originals() {            # once, before the first change; plain files so re
 }
 
 dmc_pin() {       # $1: Hz; min to the floor first, so max can move down, then min up to the level
-  sysfs_write "$DDR_FLOOR" "$DMC/min_freq"
-  sysfs_write "$1" "$DMC/max_freq"
+  sysfs_write "$DDR_FLOOR" "$DMC/min_freq" &&
+  sysfs_write "$1" "$DMC/max_freq" &&
   sysfs_write "$1" "$DMC/min_freq"
 }
 
 dmc_unpin() {     # restore the saved original min/max (governor was never changed)
-  sysfs_write "$DDR_FLOOR" "$DMC/min_freq"
-  sysfs_write "$(cat "$STATE/orig_dmc_max")" "$DMC/max_freq"
+  sysfs_write "$DDR_FLOOR" "$DMC/min_freq" &&
+  sysfs_write "$(cat "$STATE/orig_dmc_max")" "$DMC/max_freq" &&
   sysfs_write "$(cat "$STATE/orig_dmc_min")" "$DMC/min_freq"
 }
 
-restore() {
+restore() {       # best effort: every write is attempted even if an earlier one fails
   [ -f "$STATE/orig_dmc_min" ] || { echo "nothing saved; nothing to restore"; return 0; }
-  dmc_unpin
-  sysfs_write "$(cat "$STATE/orig_cpu_governor")" "$POLICY/scaling_governor"
+  sysfs_write "$DDR_FLOOR" "$DMC/min_freq" || true
+  sysfs_write "$(cat "$STATE/orig_dmc_max")" "$DMC/max_freq" || true
+  sysfs_write "$(cat "$STATE/orig_dmc_min")" "$DMC/min_freq" || true
+  sysfs_write "$(cat "$STATE/orig_cpu_governor")" "$POLICY/scaling_governor" || true
   echo "RESTORED dmc $(cat "$DMC/min_freq")-$(cat "$DMC/max_freq") policy4 $(cat "$POLICY/scaling_governor")"
 }
 
@@ -80,26 +83,31 @@ Path(sys.argv[1]).write_text(json.dumps({n: read(n) for n in (
 EOF
 }
 
-arm() {           # $1: arm, $2: output dir, then extra benchmark.py args
+arm() {           # $1: arm, $2: output dir, then extra benchmark.py args.
+  # Returns nonzero on any failure (set -e is suppressed when the caller tests
+  # the result, so every step is chained explicitly): the registered protocol
+  # logs a failed arm and continues the schedule, it never aborts it.
   case "$1" in
-    D1320) hz=$DDR_LOW; dmc_pin "$hz" ;;
-    D2736) hz=$DDR_HIGH; dmc_pin "$hz" ;;
-    DO) hz=""; dmc_unpin ;;
+    D1320) hz=$DDR_LOW ;;
+    D2736) hz=$DDR_HIGH ;;
+    DO) hz="" ;;
     *) fail "unknown arm $1" ;;
   esac
   dir=$2
   shift 2
   mkdir -p "$dir"
+  if [ -n "$hz" ]; then dmc_pin "$hz" || return 1; else dmc_unpin || return 1; fi
   sleep "$SETTLE"
-  dmc_state "$dir/dmc_pre.json"
+  dmc_state "$dir/dmc_pre.json" || return 1
   if [ -n "$hz" ] && [ "$(cat "$DMC/cur_freq")" != "$hz" ]; then
-    fail "pin did not hold: cur_freq $(cat "$DMC/cur_freq"), wanted $hz (manipulation failure, arm not run)"
+    echo "FAIL: pin did not hold: cur_freq $(cat "$DMC/cur_freq"), wanted $hz (manipulation failure, arm not run)" >&2
+    return 1
   fi
-  $PY scripts/residency.py snapshot --out "$dir/residency_pre.json"
+  $PY scripts/residency.py snapshot --out "$dir/residency_pre.json" &&
   $PY scripts/benchmark.py --backend rknn --model "$MODEL" --input "$INPUT" --reference "$REFERENCE" \
-    --atol 0.06 --rtol 0 --tolerance-basis "$BASIS" --core-mask 0 --record-placement --cpus 4-7 --out "$dir" "$@"
-  $PY scripts/residency.py snapshot --out "$dir/residency_post.json"
-  $PY scripts/residency.py delta "$dir/residency_pre.json" "$dir/residency_post.json" --out "$dir/residency_delta.json"
+    --atol 0.06 --rtol 0 --tolerance-basis "$BASIS" --core-mask 0 --record-placement --cpus 4-7 --out "$dir" "$@" &&
+  $PY scripts/residency.py snapshot --out "$dir/residency_post.json" &&
+  $PY scripts/residency.py delta "$dir/residency_pre.json" "$dir/residency_post.json" --out "$dir/residency_delta.json" &&
   dmc_state "$dir/dmc_post.json"
 }
 
