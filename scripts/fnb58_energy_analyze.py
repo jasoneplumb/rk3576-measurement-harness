@@ -238,7 +238,10 @@ def report(args):
              "P5_sampling_health": "PASS" if p5 else "FAIL"}
     out = {"windows": w, "increments": inc, "predictions": preds,
            "stage5_reference": STAGE5, "all_runs_valid": all_valid,
-           "question_answered": all_valid,
+           # Registered: answered iff every window is valid AND P1-P5 each
+           # resolve. Validity alone would call a run with a FAILED prediction
+           # answered.
+           "question_answered": all_valid and p1 and p2 and p3 and p4 and p5,
            "method_adopted": all_valid and p1 and p2 and p5,
            "instrument_consistent": p4,
            "labels": {"increments": "derived; worst-case summed "
