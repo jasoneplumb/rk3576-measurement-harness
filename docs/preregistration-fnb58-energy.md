@@ -98,8 +98,9 @@ Constants are in the analyzer header and are part of this registration.
 - **Validity of a window:** logger stop record present (clean capture);
   window length in [1750, 2100] s; coverage ≥ 99%; CRC-bad ≤ 0.1% of
   packets; both offset probes with uncertainty ≤ 0.5 s and spread ≤ 0.5 s;
-  marks present; one boot. An invalid window is reported as such; its
-  predictions are still evaluated.
+  both offset probes present (a lone probe has spread 0 and does not count
+  as bracketing); marks present; one boot. An invalid window is reported as
+  such; its predictions are still evaluated.
 
 ## Predictions
 
@@ -120,8 +121,10 @@ windowed, integrated condition, which no run has yet produced.
 
 - **#56 is answered** when all three windows are valid and P1–P5 each
   resolve (`question_answered`).
-- **`method_adopted`** iff P1, P2 and P5 PASS: automated FNB58 logging
-  replaces operator-read ΔAh for boundary-3 work from then on.
+- **`method_adopted`** iff all three windows are valid and P1, P2 and P5
+  PASS: automated FNB58 logging replaces operator-read ΔAh for boundary-3
+  work from then on. (An invalid window means the method did not demonstrate
+  itself, whatever the predictions say.)
 - **`instrument_consistent`** iff P4 PASS. A P4 FAIL with P1/P2/P5 PASS is a
   cross-instrument discrepancy finding (different meter, different boot,
   different negotiated rail — FNB58 sessions have read ~5.10 V where the

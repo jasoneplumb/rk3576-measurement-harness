@@ -231,6 +231,33 @@ class WindowAndReportTest(unittest.TestCase):
             self.assertFalse(w["integrity"]["valid"])
             self.assertIsNone(w["mean_power_w"])
 
+    def test_single_offset_probe_fails_validity(self):
+        # One probe has spread 0.0, which must not count as bracketing.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            base = fea.utc_ns("2026-10-30T12:00:00Z")
+            log = tmp / "x.jsonl"
+            write_log(log, [(base + int((95 + 0.1 * i) * NS), 5.0, 0.59, True)
+                            for i in range(18100)])
+            marks = tmp / "marks.jsonl"
+            marks.write_text(json.dumps(
+                {"label": "a", "utc": "2026-10-30T12:01:40.000Z",
+                 "monotonic_s": 100}) + "\n" + json.dumps(
+                {"label": "b", "utc": "2026-10-30T12:31:40.000Z",
+                 "monotonic_s": 1900}) + "\n")
+            offsets = tmp / "offsets.json"
+            offsets.write_text(json.dumps(
+                [{"offset_s": 0.0, "uncertainty_s": 0.01}]))
+            out = tmp / "w.json"
+            fea.window(type("A", (), {
+                "log": str(log), "marks": str(marks),
+                "offsets": str(offsets), "start_mark": "a",
+                "end_mark": "b", "run": "X", "out": str(out)}))
+            w = json.loads(out.read_text())
+            self.assertFalse(w["integrity"]["offset_both_probes_ok"])
+            self.assertFalse(w["integrity"]["valid"])
+            self.assertTrue(w["integrity"]["coverage_ok"])  # data itself fine
+
     def test_unresolved_increment(self):
         # The registered rule compares |delta| to the summed uncertainties.
         inc = fea.increment({"mean_power_w": 2.952, "u_w": 0.010},

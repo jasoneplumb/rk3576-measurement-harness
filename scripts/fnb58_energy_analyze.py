@@ -178,6 +178,9 @@ def window(args):
                           and off["uncertainty_s"] <= MAX_OFFSET_UNC_S),
         "offset_spread_ok": (off["spread_s"] is not None
                              and off["spread_s"] <= MAX_OFFSET_SPREAD_S),
+        # The registration requires probes bracketing the window: one lone
+        # probe has spread 0.0 and must not pass validity.
+        "offset_both_probes_ok": off["n"] >= 2,
     }
     out = {"run": args.run, "start_mark": args.start_mark,
            "end_mark": args.end_mark, "window_s": T, "offset": off,
