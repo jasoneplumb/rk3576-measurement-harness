@@ -149,6 +149,65 @@ class WindowAndReportTest(unittest.TestCase):
             self.assertTrue(r["method_adopted"])
             self.assertTrue(r["increments"]["e2_minus_e3"]["resolved"])
 
+    def test_invalid_window_flows_through_report_without_crash(self):
+        # E1's capture is empty inside the window (e.g. a full meter wedge):
+        # the window reports invalid with mean_power_w None, and report()
+        # still writes a report with P1/P4 FAIL — never a TypeError.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            e2 = self.make_window(tmp, "E2", 3.30)
+            e3 = self.make_window(tmp, "E3", 2.95)
+            log = tmp / "E1.jsonl"
+            write_log(log, [(0, 5.0, 0.6, True)])   # one packet, far outside
+            marks = tmp / "E1_marks.jsonl"
+            marks.write_text(json.dumps(
+                {"label": "a", "utc": "2026-10-30T12:01:40.000Z",
+                 "monotonic_s": 0}) + "\n" + json.dumps(
+                {"label": "b", "utc": "2026-10-30T12:31:40.000Z",
+                 "monotonic_s": 1800}) + "\n")
+            offsets = tmp / "E1_offsets.json"
+            offsets.write_text(json.dumps(
+                [{"offset_s": 0.2, "uncertainty_s": 0.01},
+                 {"offset_s": 0.2, "uncertainty_s": 0.01}]))
+            e1 = tmp / "E1_w.json"
+            fea.window(type("A", (), {
+                "log": str(log), "marks": str(marks),
+                "offsets": str(offsets), "start_mark": "a",
+                "end_mark": "b", "run": "E1", "out": str(e1)}))
+            w1 = json.loads(e1.read_text())
+            self.assertFalse(w1["integrity"]["valid"])
+            self.assertIsNone(w1["mean_power_w"])
+            rep = tmp / "report.json"
+            fea.report(type("A", (), {"e1": str(e1), "e2": str(e2),
+                                      "e3": str(e3), "out": str(rep)}))
+            r = json.loads(rep.read_text())
+            self.assertFalse(r["all_runs_valid"])
+            self.assertEqual(r["predictions"]["P1_idle_in_band"], "FAIL")
+            self.assertEqual(r["predictions"]["P4_cross_instrument"], "FAIL")
+            self.assertFalse(r["increments"]["e3_minus_e1"]["resolved"])
+
+    def test_missing_mark_reports_invalid_not_crash(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            log = tmp / "x.jsonl"
+            write_log(log, [(0, 5.0, 0.6, True)])
+            marks = tmp / "marks.jsonl"
+            marks.write_text(json.dumps(
+                {"label": "a", "utc": "2026-10-30T12:00:00Z",
+                 "monotonic_s": 0}) + "\n")
+            offsets = tmp / "offsets.json"
+            offsets.write_text(json.dumps(
+                [{"offset_s": 0.0, "uncertainty_s": 0.01}]))
+            out = tmp / "w.json"
+            fea.window(type("A", (), {
+                "log": str(log), "marks": str(marks),
+                "offsets": str(offsets), "start_mark": "a",
+                "end_mark": "MISSING", "run": "X", "out": str(out)}))
+            w = json.loads(out.read_text())
+            self.assertFalse(w["integrity"]["marks_present"])
+            self.assertFalse(w["integrity"]["valid"])
+            self.assertIsNone(w["mean_power_w"])
+
     def test_unresolved_increment(self):
         # The registered rule compares |delta| to the summed uncertainties.
         inc = fea.increment({"mean_power_w": 2.952, "u_w": 0.010},

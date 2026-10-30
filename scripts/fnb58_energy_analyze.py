@@ -101,7 +101,9 @@ def integrate(packets, t0_ns, t1_ns):
     """Trapezoidal energy over CRC-valid packets clipped to [t0, t1].
 
     Gap accounting per the registered rule: spacing > GAP_S and uncovered
-    edges contribute gap time; CRC-bad packets break coverage like a gap.
+    edges contribute gap time. A CRC-bad packet is excluded and counted (its
+    fraction is its own additive budget term); the interval it leaves is
+    integrated normally when its valid neighbours are still within GAP_S.
     Returns energy over covered time, covered/gap seconds, and voltage stats.
     """
     pts = [(p["ns"], p["w"], p["vs"]) for p in packets
@@ -139,10 +141,18 @@ def window(args):
     offsets = json.loads(Path(args.offsets).read_text())
     off = resolve_offset(offsets)
 
-    t0 = utc_ns(marks[args.start_mark]["utc"]) - int(off["offset_s"] * 1e9)
-    t1 = utc_ns(marks[args.end_mark]["utc"]) - int(off["offset_s"] * 1e9)
-    T = (t1 - t0) / 1e9
-    integ = integrate(packets, t0, t1)
+    marks_present = args.start_mark in marks and args.end_mark in marks
+    if marks_present:
+        t0 = utc_ns(marks[args.start_mark]["utc"]) - int(off["offset_s"] * 1e9)
+        t1 = utc_ns(marks[args.end_mark]["utc"]) - int(off["offset_s"] * 1e9)
+        T = (t1 - t0) / 1e9
+        integ = integrate(packets, t0, t1)
+    else:
+        # A missing mark is an invalid window, reported as such — never a crash.
+        T = 0.0
+        integ = {"energy_j": 0.0, "covered_s": 0.0, "gap_s": 0.0,
+                 "edge_gap_s": 0.0, "packets": 0, "crc_bad_packets": 0,
+                 "samples": 0, "v_min": None, "v_ge_frac": None}
 
     coverage = integ["covered_s"] / T if T > 0 else 0.0
     crc_frac = (integ["crc_bad_packets"] /
@@ -152,7 +162,7 @@ def window(args):
     rel_u = (2 * off["uncertainty_s"]) / T + (1 - coverage) + crc_frac if T > 0 else None
 
     checks = {
-        "marks_present": True,
+        "marks_present": marks_present,
         "stop_record_present": "stop" in meta,
         "window_length_ok": WINDOW_BOUNDS_S[0] <= T <= WINDOW_BOUNDS_S[1],
         "coverage_ok": coverage >= MIN_COVERAGE,
@@ -182,6 +192,10 @@ def window(args):
 
 
 def increment(a, b):
+    # An invalid window carries mean_power_w/u_w None: the increment is then
+    # undecidable, reported unresolved — never a crash.
+    if None in (a["mean_power_w"], b["mean_power_w"], a["u_w"], b["u_w"]):
+        return {"delta_w": None, "u_w": None, "resolved": False}
     d = a["mean_power_w"] - b["mean_power_w"]
     u = a["u_w"] + b["u_w"]
     return {"delta_w": d, "u_w": u, "resolved": abs(d) > u}
@@ -194,11 +208,15 @@ def report(args):
     inc = {"e2_minus_e3": increment(w["e2"], w["e3"]),
            "e3_minus_e1": increment(w["e3"], w["e1"]),
            "e2_minus_e1": increment(w["e2"], w["e1"])}
-    p1 = P1_BOUNDS_W[0] <= w["e1"]["mean_power_w"] <= P1_BOUNDS_W[1]
-    p2 = (inc["e2_minus_e3"]["delta_w"] >= P2_MIN_W
+    # Missing evidence (an invalid window's None mean power) fails the
+    # prediction, per the registered "evidence missing = FAIL" convention.
+    e1w = w["e1"]["mean_power_w"]
+    p1 = e1w is not None and P1_BOUNDS_W[0] <= e1w <= P1_BOUNDS_W[1]
+    p2 = (inc["e2_minus_e3"]["delta_w"] is not None
+          and inc["e2_minus_e3"]["delta_w"] >= P2_MIN_W
           and inc["e2_minus_e3"]["resolved"])
     p3 = w["e2"]["v_ge_frac"] is not None and w["e2"]["v_ge_frac"] >= RAIL_MIN_FRAC
-    p4 = abs(w["e1"]["mean_power_w"] - STAGE5["e1_w"]) <= P4_TOL_W
+    p4 = e1w is not None and abs(e1w - STAGE5["e1_w"]) <= P4_TOL_W
     p5 = all(x["coverage"] >= MIN_COVERAGE
              and x["crc_bad_fraction"] <= MAX_CRC_BAD_FRAC for x in w.values())
     preds = {"P1_idle_in_band": "PASS" if p1 else "FAIL",
