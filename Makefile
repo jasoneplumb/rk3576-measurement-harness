@@ -8,6 +8,9 @@ PLATFORM     := linux/amd64
 # rknn_model_zoo examples/resnet sources (SHA256-pinned in scripts/prepare_resnet50.py)
 RN50_ONNX_URL  := https://ftrg.zbox.filez.com/v2/delivery/data/95f00b0fc900458ba134f8b180b3f7a1/examples/ResNet/resnet50-v2-7.onnx
 RN50_IMAGE_URL := https://raw.githubusercontent.com/airockchip/rknn_model_zoo/837db8e992815ff8647eadb709f07067f4bc3a71/examples/resnet/model/dog_224x224.jpg
+# rknn_model_zoo examples/mobilenet sources (SHA256-pinned in scripts/prepare_mobilenetv2.py)
+MNV2_ONNX_URL  := https://ftrg.zbox.filez.com/v2/delivery/data/95f00b0fc900458ba134f8b180b3f7a1/examples/MobileNet/mobilenetv2-12.onnx
+MNV2_ZOO       := https://raw.githubusercontent.com/airockchip/rknn_model_zoo/837db8e992815ff8647eadb709f07067f4bc3a71/examples/mobilenet/model
 # mlcommons/tiny v1.1 KWS sources (SHA256-pinned in scripts/prepare_kws.py)
 KWS_BASE     := https://raw.githubusercontent.com/mlcommons/tiny/360bf095d4620057cbda8c73a507b2a61341c669/benchmark
 KWS_MODELS   := training/keyword_spotting/trained_models
@@ -36,7 +39,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -83,6 +86,25 @@ resnet50: ## Issue #17 workload: fetch pinned zoo ResNet50 + image, reference/to
 		--model artifacts/resnet50-v2-7.onnx --output artifacts/resnet50_rk3576.rknn \
 		> conversion_logs/convert_resnet50.log 2>&1 || { tail -n 30 conversion_logs/convert_resnet50.log; exit 1; }
 	tail -n 6 conversion_logs/convert_resnet50.log
+
+mobilenetv2: ## Issue #38 workload: fetch pinned zoo MobileNetV2 + image, reference/tolerance, fp16 convert
+	mkdir -p artifacts conversion_logs
+	test -f artifacts/mobilenetv2-12.onnx || curl -fsSL -o artifacts/mobilenetv2-12.onnx $(MNV2_ONNX_URL)
+	test -f artifacts/bell.jpg || curl -fsSL -o artifacts/bell.jpg $(MNV2_ZOO)/bell.jpg
+	test -f artifacts/mobilenet_synset.txt || curl -fsSL -o artifacts/mobilenet_synset.txt $(MNV2_ZOO)/synset.txt
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/prepare_mobilenetv2.py \
+		> conversion_logs/prepare_mobilenetv2.log 2>&1 || { tail -n 30 conversion_logs/prepare_mobilenetv2.log; exit 1; }
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/convert_rknn.py \
+		--model artifacts/mobilenetv2-12.onnx --output artifacts/mobilenetv2_rk3576.rknn \
+		> conversion_logs/convert_mobilenetv2.log 2>&1 || { tail -n 30 conversion_logs/convert_mobilenetv2.log; exit 1; }
+	tail -n 6 conversion_logs/convert_mobilenetv2.log
+
+mobilenetv2-host: ## Issue #38 host gate: ORT on the MobileNetV2 ONNX vs stored reference -> results_mobilenetv2_host/
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/benchmark.py --backend ort \
+		--model artifacts/mobilenetv2-12.onnx --input artifacts/mobilenetv2_input.npy \
+		--reference artifacts/mobilenetv2_reference.npy \
+		--tolerance-basis artifacts/mobilenetv2_tolerance_justification.json \
+		--out results_mobilenetv2_host
 
 kws-build: ## Build the KWS export image (TensorFlow + tf2onnx; issue #3)
 	docker build --platform $(PLATFORM) -t $(IMAGE_KWS) -f Dockerfile.kws .
