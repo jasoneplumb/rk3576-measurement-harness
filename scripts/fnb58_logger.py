@@ -37,10 +37,13 @@ Bench dependency (NOT in requirements.txt, which is container-only):
   hidapi==0.15.0  (pip; binds IOHIDManager on macOS — pyusb cannot claim the
   HID interface there and fails with "Could not detach kernel driver")
 
-Known failure mode: an abrupt close mid-stream can wedge the meter's USB
-stack (HID writes time out, USB reset times out). Recovery is physical:
-replug the meter's data cable (the measured power path is separate and
-unaffected). This logger installs SIGINT/SIGTERM handlers to stop cleanly.
+Known failure mode: an abrupt close mid-stream — or any session that writes
+a command and closes without reading (observed twice on 2026-10-30: a bare
+probe write wedged it both times) — wedges the meter's USB stack (HID writes
+time out, USB reset times out). Recovery is physical: replug the meter's
+data cable (the measured power path is separate and unaffected). This logger
+installs SIGINT/SIGTERM handlers to stop cleanly. To check for the meter's
+presence, use hid.enumerate() only; never probe with a write.
 
 Usage:
   fnb58_logger.py [--duration SECONDS] [--out FILE] [--poll-interval S]
@@ -132,7 +135,7 @@ def main():
 
     stop = []
     for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stop.append(sig))
+        signal.signal(sig, lambda *_, sig=sig: stop.append(sig))
 
     dev, drained = open_meter()
     out = sys.stdout if args.out == "-" else open(args.out, "w")
@@ -150,25 +153,43 @@ def main():
         timestamping="packet_ns is host time.time_ns() at packet read; "
                      "the 4 samples per packet share it"))
 
+    packets = crc_bad = samples_n = 0
+
+    def handle(data):
+        """Decode one incoming report; emit its samples and count it."""
+        nonlocal packets, crc_bad, samples_n
+        samples = decode_packet(data)
+        if samples is None:
+            return
+        packet_ns = time.time_ns()
+        packets += 1
+        if not samples[0]["crc_ok"]:
+            crc_bad += 1
+        for idx, s in enumerate(samples):
+            emit({"type": "sample", "packet_ns": packet_ns, "idx": idx, **s})
+            samples_n += 1
+
     # Escalating init, as OpenFNB58: gentle resume first, full init if silent.
-    streaming = False
+    # The liveness-check packet is handled, not discarded — no silent gap
+    # between the start record and the first sample.
+    first = None
     for attempt in ([CMD_INIT2, CMD_INIT2], [CMD_INIT1, CMD_INIT2, CMD_INIT2]):
         for cmd in attempt:
             if not hid_write(dev, cmd):
                 emit(meta_record("stop", error="init write failed (meter wedged? "
                                  "replug its data cable)"))
                 sys.exit(1)
-        if dev.read(64, 1500):
-            streaming = True
+        first = dev.read(64, 1500)
+        if first:
             break
-    if not streaming:
+    if not first:
         emit(meta_record("stop", error="no packets after init"))
         sys.exit(1)
 
-    packets = crc_bad = samples_n = 0
     start = time.time()
     next_poll = start + args.poll_interval
     try:
+        handle(first)
         while not stop and (args.duration == 0 or time.time() - start < args.duration):
             if time.time() >= next_poll:
                 hid_write(dev, CMD_POLL)
@@ -176,16 +197,7 @@ def main():
             data = dev.read(64, 1000)
             if not data:
                 continue
-            samples = decode_packet(data)
-            if samples is None:
-                continue
-            packet_ns = time.time_ns()
-            packets += 1
-            if not samples[0]["crc_ok"]:
-                crc_bad += 1
-            for idx, s in enumerate(samples):
-                emit({"type": "sample", "packet_ns": packet_ns, "idx": idx, **s})
-                samples_n += 1
+            handle(data)
     finally:
         emit(meta_record("stop", packets=packets, samples=samples_n,
                          crc_bad_packets=crc_bad,
