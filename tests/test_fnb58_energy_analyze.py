@@ -208,6 +208,29 @@ class WindowAndReportTest(unittest.TestCase):
             self.assertFalse(w["integrity"]["valid"])
             self.assertIsNone(w["mean_power_w"])
 
+    def test_empty_offsets_reports_invalid_not_crash(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            log = tmp / "x.jsonl"
+            write_log(log, [(0, 5.0, 0.6, True)])
+            marks = tmp / "marks.jsonl"
+            marks.write_text(json.dumps(
+                {"label": "a", "utc": "2026-10-30T12:00:00Z",
+                 "monotonic_s": 0}) + "\n" + json.dumps(
+                {"label": "b", "utc": "2026-10-30T12:30:00Z",
+                 "monotonic_s": 1800}) + "\n")
+            offsets = tmp / "offsets.json"
+            offsets.write_text("[]")
+            out = tmp / "w.json"
+            fea.window(type("A", (), {
+                "log": str(log), "marks": str(marks),
+                "offsets": str(offsets), "start_mark": "a",
+                "end_mark": "b", "run": "X", "out": str(out)}))
+            w = json.loads(out.read_text())
+            self.assertFalse(w["integrity"]["offset_unc_ok"])
+            self.assertFalse(w["integrity"]["valid"])
+            self.assertIsNone(w["mean_power_w"])
+
     def test_unresolved_increment(self):
         # The registered rule compares |delta| to the summed uncertainties.
         inc = fea.increment({"mean_power_w": 2.952, "u_w": 0.010},

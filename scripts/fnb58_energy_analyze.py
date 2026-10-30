@@ -88,7 +88,14 @@ def load_packets(log_path):
 
 
 def resolve_offset(offset_records):
-    """Median offset (board - host, s), worst uncertainty, and spread."""
+    """Median offset (board - host, s), worst uncertainty, and spread.
+
+    No probe records means the window cannot be mapped to host time: a
+    sentinel is returned and the window reports invalid — never a crash.
+    """
+    if not offset_records:
+        return {"offset_s": None, "uncertainty_s": None, "spread_s": None,
+                "n": 0}
     offs = sorted(r["offset_s"] for r in offset_records)
     n = len(offs)
     median = offs[n // 2] if n % 2 else (offs[n // 2 - 1] + offs[n // 2]) / 2
@@ -142,7 +149,7 @@ def window(args):
     off = resolve_offset(offsets)
 
     marks_present = args.start_mark in marks and args.end_mark in marks
-    if marks_present:
+    if marks_present and off["offset_s"] is not None:
         t0 = utc_ns(marks[args.start_mark]["utc"]) - int(off["offset_s"] * 1e9)
         t1 = utc_ns(marks[args.end_mark]["utc"]) - int(off["offset_s"] * 1e9)
         T = (t1 - t0) / 1e9
@@ -167,8 +174,10 @@ def window(args):
         "window_length_ok": WINDOW_BOUNDS_S[0] <= T <= WINDOW_BOUNDS_S[1],
         "coverage_ok": coverage >= MIN_COVERAGE,
         "crc_ok": crc_frac <= MAX_CRC_BAD_FRAC,
-        "offset_unc_ok": off["uncertainty_s"] <= MAX_OFFSET_UNC_S,
-        "offset_spread_ok": off["spread_s"] <= MAX_OFFSET_SPREAD_S,
+        "offset_unc_ok": (off["uncertainty_s"] is not None
+                          and off["uncertainty_s"] <= MAX_OFFSET_UNC_S),
+        "offset_spread_ok": (off["spread_s"] is not None
+                             and off["spread_s"] <= MAX_OFFSET_SPREAD_S),
     }
     out = {"run": args.run, "start_mark": args.start_mark,
            "end_mark": args.end_mark, "window_s": T, "offset": off,
