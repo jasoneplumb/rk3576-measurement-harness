@@ -11,6 +11,9 @@ RN50_IMAGE_URL := https://raw.githubusercontent.com/airockchip/rknn_model_zoo/83
 # rknn_model_zoo examples/mobilenet sources (SHA256-pinned in scripts/prepare_mobilenetv2.py)
 MNV2_ONNX_URL  := https://ftrg.zbox.filez.com/v2/delivery/data/95f00b0fc900458ba134f8b180b3f7a1/examples/MobileNet/mobilenetv2-12.onnx
 MNV2_ZOO       := https://raw.githubusercontent.com/airockchip/rknn_model_zoo/837db8e992815ff8647eadb709f07067f4bc3a71/examples/mobilenet/model
+# ImageNetV2 matched-frequency (HF vaishaal/ImageNetV2, MIT, not gated), revision + archive SHA256 pinned in scripts/mobilenetv2_corpus.py
+MNV2_IN2_REV   := d626240be2538720e83103a0e1178d24aca8b12c
+MNV2_IN2_URL   := https://huggingface.co/datasets/vaishaal/ImageNetV2/resolve/$(MNV2_IN2_REV)/imagenetv2-matched-frequency.tar.gz
 # mlcommons/tiny v1.1 KWS sources (SHA256-pinned in scripts/prepare_kws.py)
 KWS_BASE     := https://raw.githubusercontent.com/mlcommons/tiny/360bf095d4620057cbda8c73a507b2a61341c669/benchmark
 KWS_MODELS   := training/keyword_spotting/trained_models
@@ -39,7 +42,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build clean
+.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host mobilenetv2-corpus mobilenetv2-i8 mobilenetv2-refs mobilenetv2-contract mobilenetv2-analyze kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -105,6 +108,33 @@ mobilenetv2-host: ## Issue #38 host gate: ORT on the MobileNetV2 ONNX vs stored 
 		--reference artifacts/mobilenetv2_reference.npy \
 		--tolerance-basis artifacts/mobilenetv2_tolerance_justification.json \
 		--out results_mobilenetv2_host
+
+mobilenetv2-corpus: ## Issue #38 step 2b: pinned ImageNetV2 matched-frequency -> 1000-image eval subset + disjoint int8 calibration set
+	mkdir -p artifacts/imagenetv2
+	test -f artifacts/imagenetv2/imagenetv2-matched-frequency.tar.gz || \
+		curl -fsSL -o artifacts/imagenetv2/imagenetv2-matched-frequency.tar.gz $(MNV2_IN2_URL)
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/mobilenetv2_corpus.py --stage select
+
+mobilenetv2-i8: ## Issue #38 step 2b (after mobilenetv2-corpus): int8 RKNN, calibrated on the disjoint subset
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/convert_rknn.py \
+		--model artifacts/mobilenetv2-12.onnx --output artifacts/mobilenetv2_i8_rk3576.rknn \
+		--dataset artifacts/imagenetv2/calibration_dataset.txt \
+		> conversion_logs/convert_mobilenetv2_i8.log 2>&1 || { tail -n 30 conversion_logs/convert_mobilenetv2_i8.log; exit 1; }
+	tail -n 8 conversion_logs/convert_mobilenetv2_i8.log
+
+mobilenetv2-refs: ## Issue #38 step 2b: ORT fp32 over the subset -> per-image references
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/mobilenetv2_eval.py --mode host
+
+mobilenetv2-contract: ## Issue #38 step 2b (after mobilenetv2-i8, mobilenetv2-refs): per-image simulator contract -> artifacts/mobilenetv2_contract.json
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/mobilenetv2_eval.py --mode contract \
+		> conversion_logs/mobilenetv2_contract.log 2>&1 || { tail -n 30 conversion_logs/mobilenetv2_contract.log; exit 1; }
+	tail -n 12 conversion_logs/mobilenetv2_contract.log
+
+mobilenetv2-analyze: ## Issue #38 step 2d: accuracy (Wilson), fp16 vs int8 (exact McNemar), host-vs-board, contract, latency
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/mobilenetv2_eval.py --mode analyze \
+		$(if $(wildcard results_board_mobilenetv2_fp16),--fp16 results_board_mobilenetv2_fp16 results_board_mobilenetv2_fp16_repeat) \
+		$(if $(wildcard results_board_mobilenetv2_i8),--i8 results_board_mobilenetv2_i8 results_board_mobilenetv2_i8_repeat) \
+		--out results_mobilenetv2_analysis.json
 
 kws-build: ## Build the KWS export image (TensorFlow + tf2onnx; issue #3)
 	docker build --platform $(PLATFORM) -t $(IMAGE_KWS) -f Dockerfile.kws .
