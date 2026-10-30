@@ -203,6 +203,19 @@ Board-side evidence (gitignored): `results_board_kws_stage5_e2/` —
   commit is the pre-registration commit f78010c. The smoke was intended to run
   75 s; the end mark was issued once the registered ≥ 60 s minimum was met and
   before the 75 s timer fired.
+- **Analyzer `question_answered` corrected after the measured windows, with no
+  effect on any result.** Code review of this document found that
+  `scripts/fnb58_energy_analyze.py` derived `question_answered` from window
+  validity alone, where the registered rule is "all three windows are valid
+  **and** P1–P5 each resolve" — so the field would have read `true` for some
+  future run with three valid windows but a FAILED prediction. The one-line
+  conformance fix, plus a test that pins the rule, ships in the same pull
+  request as this document. It brings the registered *implementation* into
+  line with the registered *text*; it does not change the rule. Re-running
+  `report` over the three unmodified window files produced a **byte-identical
+  report**, because P1–P5 each PASS independently — `question_answered` was
+  and is `true` for this run, and every verdict stated above is the registered
+  rule evaluated in full.
 - **E1's window is 2001.3 s; E2's and E3's are 1803.9 s and 1803.2 s.** All
   three are inside the registered [1750, 2100] s bound and all three exceed
   the registered ≥ 1800 s wait. E1's end mark was issued by hand 201 s after
@@ -304,7 +317,9 @@ Board-side evidence (gitignored): `results_board_kws_stage5_e2/` —
 - **Analysis:** `scripts/fnb58_energy_analyze.py` (stdlib only, registered
   constants) run in the pinned container `rkbase:latest`
   (`sha256:ecd5df33c90a6100f1220d223432ee0c8239dd2f8d2ad71b6230ca11835c4a00`,
-  linux/amd64, Ubuntu 22.04): three `window` invocations plus `report`.
+  linux/amd64, Ubuntu 22.04): three `window` invocations plus `report`. The
+  `report` step was run twice — before and after the `question_answered`
+  conformance fix disclosed above — with byte-identical output.
 - **Evidence (gitignored, on the host):** `results_board_fnb58_energy/` —
   `session_capture.jsonl` (the continuous 6092 s capture, 69 MB),
   `smoke_capture.jsonl`, `marks.jsonl` (pulled from the board),

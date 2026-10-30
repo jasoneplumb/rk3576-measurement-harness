@@ -147,7 +147,27 @@ class WindowAndReportTest(unittest.TestCase):
                       "P5_sampling_health"):
                 self.assertEqual(r["predictions"][p], "PASS", p)
             self.assertTrue(r["method_adopted"])
+            self.assertTrue(r["question_answered"])
             self.assertTrue(r["increments"]["e2_minus_e3"]["resolved"])
+
+    def test_valid_windows_with_failed_prediction_are_not_answered(self):
+        # Registered rule: answered iff all windows valid AND P1-P5 resolve.
+        # Here every window is valid but E1 sits outside P1's band (and so
+        # outside P4's tolerance), so the question is not answered.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            e1 = self.make_window(tmp, "E1", 4.00)
+            e2 = self.make_window(tmp, "E2", 3.30)
+            e3 = self.make_window(tmp, "E3", 2.95)
+            rep = tmp / "report.json"
+            fea.report(type("A", (), {"e1": str(e1), "e2": str(e2),
+                                      "e3": str(e3), "out": str(rep)}))
+            r = json.loads(rep.read_text())
+            self.assertTrue(r["all_runs_valid"])
+            self.assertEqual(r["predictions"]["P1_idle_in_band"], "FAIL")
+            self.assertEqual(r["predictions"]["P4_cross_instrument"], "FAIL")
+            self.assertFalse(r["question_answered"])
+            self.assertFalse(r["method_adopted"])
 
     def test_invalid_window_flows_through_report_without_crash(self):
         # E1's capture is empty inside the window (e.g. a full meter wedge):
