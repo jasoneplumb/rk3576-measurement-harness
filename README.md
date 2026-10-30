@@ -31,6 +31,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
 [multicontext `--processes` pre-registration](docs/preregistration-multicontext-processes.md) ·
 [placement-attribution pre-registration](docs/preregistration-multicontext-placement.md) ·
+[unpinned multicontext placement](docs/results-multicontext-placement.md) ·
 [engine interface design](docs/design-engine-interface.md) ·
 [schema promotion pre-registration](docs/preregistration-schema-promotion.md) ·
 [second backend & schema promotion](docs/results-schema-promotion.md) ·
