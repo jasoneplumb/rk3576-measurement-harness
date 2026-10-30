@@ -6,6 +6,98 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-10-30
+
+Two pre-registered board experiments answered, and the measurement side of
+the bench gains an automated instrument.
+- **DDR:** the memory level is a second, causal route into the ~33.5 ms
+  ResNet50 call — the first route (#24's CPU placement) is no longer the only
+  explanation.
+- **Energy:** whole-device energy is now logged automatically at 100 Hz
+  instead of read off a meter by eye, and the method is adopted: the error
+  budget falls from ~1.9% to ~0.017% per window and reproduces every resolved
+  Stage 5 result.
+- **Harness:** per-call placement recording reaches both multicontext modes,
+  with the placement-attribution protocol pre-registered.
+
+### Added
+- ResNet50 DDR level as a causal route (#41, #53, #54), pre-registered
+  (`docs/preregistration-resnet50-ddr.md`, merged before any measured run).
+  - `scripts/resnet50_ddr_board.sh`: arms `D1320` / `D2736` pin the `dmc`
+    devfreq min and max (governor untouched) plus a `DO` control that restores
+    the original values, each with a restore trap; a failing arm returns so the
+    registered schedule continues.
+  - `scripts/resnet50_ddr_analyze.py`: the registered rules, including
+    pin-not-held as an invalid run rather than a prediction outcome.
+  - Results (`docs/results-resnet50-ddr.md`): with the submitter on the A72 at
+    2208 MHz, `dmc` pinned to 1320 MHz puts the call at 33.46/33.26 ms and
+    2736 MHz at 26.43/25.94 ms — the manipulation adds 7.03/7.31 ms. All six
+    invocations valid, P1–P5 PASS in both passes, `ddr_second_route: true`.
+  - #24's association between cold-start calls and a low DDR level is now a
+    demonstrated cause. It does not re-decide #17, whose slow repeats stay
+    placement-favoured.
+- FNB58 bench-side power logger (#55, #57): `scripts/fnb58_logger.py` streams
+  100 samples/s of V/I/P from a FNIRSI FNB58 over USB HID **from the bench
+  host**, so the device under test is unperturbed.
+  - Per-packet CRC-8 verified live; the four samples in a packet share one
+    host timestamp, and that is stated rather than smoothed over.
+  - The meter exposes no energy register, so host-side integration belongs to
+    whichever experiment pre-registers it.
+  - `hidapi` is a bench-only dependency, lazy-imported so container tests run
+    without it; it is deliberately absent from `requirements.txt`.
+- Automated whole-device energy, superseding Stage 5's ΔAh-by-eye (#56, #58,
+  #59), pre-registered (`docs/preregistration-fnb58-energy.md`, merged before
+  any measured window).
+  - `scripts/host_board_clock_offset.py` bounds the board−host clock offset by
+    ssh round-trip time, probed before and after every window.
+  - `scripts/fnb58_energy_analyze.py` holds the registered constants and
+    rules: per-packet power, trapezoidal integration with a coverage-gap rule,
+    the per-window uncertainty budget, and eight validity checks.
+  - Results (`docs/results-fnb58-energy.md`): three valid windows, P1–P5 all
+    PASS. Idle 3.0031 ± 0.0005 W, continuous listening 3.2852 ± 0.0006 W,
+    idle with user audio units stopped 2.9712 ± 0.0005 W; the pipeline
+    increment is +0.3140 ± 0.0011 W. `question_answered`, `method_adopted`
+    and `instrument_consistent` all hold.
+  - The budget drops from Stage 5's 1.60–1.95% to 0.0150–0.0177% per window:
+    operator read slop is gone, and measured clock alignment is ~90% of what
+    remains. 0 CRC-bad packets in 152 309 over 6092 s.
+  - The daemon/session increment E3 − E1 is now resolved at
+    −0.0319 ± 0.0010 W, which Stage 5 could not resolve. It is **not**
+    attributed to the audio daemons: the two idle configurations differ in two
+    ways at once.
+  - Boundaries 1 and 2 remain NOT measured, and no figure is a per-inference
+    measurement.
+- Placement attribution for #17's slow thread-mode repeats (#44, #52),
+  pre-registered (`docs/preregistration-multicontext-placement.md`) with
+  `scripts/multicontext_placement_board.sh` and
+  `scripts/multicontext_placement_analyze.py`. The protocol is registered and
+  its harness is merged; the board run has not been performed.
+
+### Changed
+- `multicontext_experiment.py` `run.json` schema `multicontext-0.3` →
+  `multicontext-0.4`: `--record-placement` reads the placement before and
+  after every worker call in **both** thread and process modes. The probes sit
+  outside `t_submit..t_complete` but inside the throughput window, which is
+  disclosed rather than hidden.
+- `process_parallel_experiment.py` rejects `--record-placement` on its own
+  orchestrator path, where the resulting `run.json` coverage map would
+  contradict gate G5.
+- `fnb58_energy_analyze.py` derives `question_answered` from the full
+  registered conjunction — every window valid **and** P1–P5 each resolved —
+  instead of window validity alone, which would have called a run with a
+  FAILED prediction answered. Caught in review of #59; the measured report is
+  byte-identical either way.
+
+### Documentation
+- README links the five documents added since 0.9.0 (the DDR and FNB58
+  pre-registrations and results, and the placement-attribution
+  pre-registration), restoring the convention that every design,
+  pre-registration and results document is reachable from it.
+- The camera note points at the Radxa Camera 4K instead of the unverified
+  P5V04A (#51).
+- CHANGELOG comparison links are restored: 0.8.0 and 0.9.0 were released
+  without them, so `[Unreleased]` still compared against 0.7.0.
+
 ## [0.9.0] - 2026-10-27
 
 The engine backlog (#24, #20, #25, #14, #15): four pre-registered board
@@ -638,7 +730,10 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.4.0...v0.5.0

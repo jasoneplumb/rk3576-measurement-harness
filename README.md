@@ -24,10 +24,13 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [multicontext: ResNet50](docs/results-multicontext-resnet50.md) ·
 [ResNet50 bimodality pre-registration](docs/preregistration-resnet50-bimodality.md) ·
 [ResNet50 bimodality](docs/results-resnet50-bimodality.md) ·
+[ResNet50 DDR level pre-registration](docs/preregistration-resnet50-ddr.md) ·
+[ResNet50 DDR level](docs/results-resnet50-ddr.md) ·
 [STREAM co-run pre-registration](docs/preregistration-stream-corun.md) ·
 [STREAM co-run](docs/results-stream-corun.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
 [multicontext `--processes` pre-registration](docs/preregistration-multicontext-processes.md) ·
+[placement-attribution pre-registration](docs/preregistration-multicontext-placement.md) ·
 [engine interface design](docs/design-engine-interface.md) ·
 [schema promotion pre-registration](docs/preregistration-schema-promotion.md) ·
 [second backend & schema promotion](docs/results-schema-promotion.md) ·
@@ -43,6 +46,8 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [KWS Stage 5 energy](docs/results-kws-stage5.md) ·
 [KWS Stage 6 pre-registration](docs/preregistration-kws-stage6.md) ·
 [KWS Stage 6 duty cycling](docs/results-kws-stage6.md) ·
+[FNB58 energy pre-registration](docs/preregistration-fnb58-energy.md) ·
+[FNB58 automated whole-device energy](docs/results-fnb58-energy.md) ·
 project conventions and acceptance gates in [CLAUDE.md](CLAUDE.md).
 
 ## Host Phase A: run on x86_64 Linux with Docker or Podman
