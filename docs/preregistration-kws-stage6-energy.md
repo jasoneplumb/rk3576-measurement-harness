@@ -184,10 +184,24 @@ perturbation is at the window edges, as in Stage 5 and #56. Marks append to
 no-pipeline guard of its own, so an arm left running by an aborted window
 would contaminate the next window's condition without failing any validity
 check. Two things prevent it: a window aborted after its arm was launched
-always tears that arm down (`arm-stop`), and `arm-start` **refuses** while
-any `live_eval.py` or `ea_capture` process is still running. A stray arm
-therefore produces a loud refusal and a skipped window, never a silent
-overlap.
+always tears that arm's whole process subtree down (`arm-stop`), and
+`arm-start` **refuses** while an arm is in flight. In-flight is tracked by a
+marker file written at launch and cleared only by the arm's own exit or by
+`arm-stop` — not by a process pattern, because I0 spawns neither
+`live_eval.py` nor `ea_capture` (it is a shell running `residency.py` twice
+around a sleep) and an orphaned sleep cannot be pattern-matched safely: the
+keeper ssh session holds an idle sleep too. A crashed launcher therefore
+leaves the marker in place and the next `arm-start` refuses. A stray arm
+produces a loud refusal and a skipped window, never a silent overlap.
+
+The one residual case, stated rather than left implicit: if a launcher is
+killed outright, `arm-stop` pattern-kills any reparented `live_eval.py` or
+`ea_capture` — the processes that actually consume power and write
+evidence — but a reparented I0 `sleep` would survive it. That orphan is a
+blocked process which performs no work and writes nothing (the shell that
+would have written `residency_post.json` is the one that died), so its
+contribution to a window is nil; it is disclosed here as a known limit of
+the guard, not as a measured condition.
 
 **Bracketing is proven, not assumed.** Marks record `monotonic_s` and each
 arm records its own CLOCK_MONOTONIC span (`live_run.json`'s

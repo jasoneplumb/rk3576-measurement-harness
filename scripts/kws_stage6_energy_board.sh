@@ -8,13 +8,12 @@
 #   arm-start <pass> <arm>   launch one Stage 6 arm DETACHED for ARM_RUN_S via
 #                            `kws_stage6_board.sh arm`, and return at once so
 #                            the host can settle, mark, wait, mark. Refuses
-#                            while any pipeline or capture process is still
-#                            running: `kws_stage6_board.sh arm` has no
-#                            no_pipeline guard of its own, and a stray arm
-#                            from an aborted window would contaminate this
-#                            one without failing any of the nine registered
-#                            validity checks. Loud refusal, never silent
-#                            overlap.
+#                            while an arm is in flight: `kws_stage6_board.sh
+#                            arm` has no no_pipeline guard of its own, and a
+#                            stray arm from an aborted window would
+#                            contaminate this one without failing any of the
+#                            nine registered validity checks. Loud refusal,
+#                            never silent overlap.
 #   arm-stop <pass> <arm>    tear down a launched arm and its children, for
 #                            the host driver's abort path (an arm launched
 #                            into a window whose marks then failed)
@@ -54,7 +53,21 @@ complete() {      # $1: run dir, $2: arm — the evidence an arm must leave
   fi
 }
 
-no_pipeline() {   # every arm, I0 included, starts from a quiet board
+kill_tree() {     # $1: pid — children first: they outlive their parent shell
+  for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
+  kill "$1" 2>/dev/null || true
+}
+
+no_stray_arm() {  # every arm, I0 included, starts from a quiet board
+  # The in-flight marker, not a process pattern, is what makes this exact.
+  # I0 spawns neither live_eval.py nor ea_capture -- it is a shell running
+  # residency.py twice around a sleep -- and an orphaned sleep cannot be
+  # pattern-matched safely, because the keeper ssh session is also an idle
+  # sleep. The marker is written by arm-start, cleared only by the arm's own
+  # normal exit or by arm-stop, so a crashed launcher leaves it in place and
+  # the next arm-start refuses: loud refusal, never silent overlap.
+  [ ! -e "$STATE/inflight" ] \
+    || fail "arm $(cat "$STATE/inflight") is in flight; arm-stop it first"
   pgrep -f "[l]ive_eval.py" > /dev/null && fail "live_eval.py is running; arm-stop the previous arm first" || true
   pgrep -f "[e]a_capture" > /dev/null && fail "ea_capture is running; arm-stop the previous arm first" || true
 }
@@ -63,15 +76,23 @@ mkdir -p "$STATE"
 case "${1:-}" in
   arm-start)
     [ -n "${3:-}" ] || fail "arm-start needs <pass> <arm>"
-    no_pipeline
+    no_stray_arm
     d=$(dir_for "$2" "$3")
     [ ! -e "$d" ] || fail "$d exists; archive it first"
     mkdir -p "$OUT"
-    nohup "$STAGE6" arm "$3" "$d" "$ARM_RUN_S" > "$OUT/p$2_$3.log" 2>&1 < /dev/null &
+    echo "p$2 $3" > "$STATE/inflight"
+    nohup "$0" arm-inner "$2" "$3" > "$OUT/p$2_$3.log" 2>&1 < /dev/null &
     echo $! > "$(pid_for "$2" "$3")"
     echo "p$2 $3" >> "$OUT/order.txt"
     log "ARM_START p$2 $3 pid $(cat "$(pid_for "$2" "$3")") seconds $ARM_RUN_S git $(git rev-parse HEAD)"
     echo "ARM_STARTED p$2 $3 pid $(cat "$(pid_for "$2" "$3")")"
+    ;;
+  arm-inner)
+    # Wrapper around Stage 6's unchanged arm entry point, so the in-flight
+    # marker is cleared by the arm's own exit whether it succeeded or failed.
+    "$STAGE6" arm "$3" "$(dir_for "$2" "$3")" "$ARM_RUN_S" || rc=$?
+    rm -f "$STATE/inflight"
+    exit "${rc:-0}"
     ;;
   arm-alive)
     p=$(pid_for "$2" "$3")
@@ -80,13 +101,19 @@ case "${1:-}" in
   arm-stop)
     [ -n "${3:-}" ] || fail "arm-stop needs <pass> <arm>"
     p=$(pid_for "$2" "$3")
-    [ -s "$p" ] && kill "$(cat "$p")" 2>/dev/null || true
-    # The arm's children outlive their launcher shell, so they are named
-    # explicitly. Only one arm ever runs at a time, so this cannot reach
-    # another window's processes.
+    # Walk the subtree: the arm's sleep, residency.py, live_eval.py and
+    # ea_capture are all children of the launcher, and killing the launcher
+    # alone would reparent them rather than end them.
+    [ -s "$p" ] && kill_tree "$(cat "$p")" || true
+    # Reparented survivors of an earlier crash, by name. An orphaned I0
+    # sleep is deliberately not pattern-killed: the keeper ssh session holds
+    # an idle sleep too, and ending it would restart the user audio units.
     pkill -f "live_eval.py --cpus 4-7 --mode run" 2>/dev/null || true
     pkill -f "ea_capture" 2>/dev/null || true
     sleep 3
+    # The marker goes last, and only here: while it exists, arm-start
+    # refuses, so a failed teardown cannot become a silent overlap.
+    rm -f "$STATE/inflight"
     log "ARM_STOP p$2 $3"
     if pgrep -f "[l]ive_eval.py|[e]a_capture" > /dev/null; then
       echo "ARM_STOP p$2 $3 INCOMPLETE: processes remain" >&2
@@ -100,6 +127,13 @@ case "${1:-}" in
     [ -s "$p" ] || fail "no pid for p$2 $3"
     while kill -0 "$(cat "$p")" 2>/dev/null; do sleep 5; done
     d=$(dir_for "$2" "$3")
+    if [ -e "$STATE/inflight" ]; then
+      # The launcher died without clearing its own marker, so something of
+      # the arm may have been reparented. Refuse to call the window done.
+      echo "ARM_DONE p$2 $3 INFLIGHT_MARKER_REMAINS; arm-stop it" >&2
+      log "ARM_END p$2 $3 INFLIGHT_MARKER_REMAINS"
+      exit 1
+    fi
     if complete "$d" "$3"; then log "ARM_END p$2 $3 ok"; echo "ARM_DONE p$2 $3 ok"
     else log "ARM_END p$2 $3 INCOMPLETE"; echo "ARM_DONE p$2 $3 INCOMPLETE"; fi
     ;;
