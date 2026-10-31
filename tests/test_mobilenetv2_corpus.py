@@ -97,16 +97,36 @@ class TestStatisticsAreShared(unittest.TestCase):
 
 
 class TestContractArtifactGuard(unittest.TestCase):
-    """A contract may only be applied to the artifacts it was derived from."""
+    """A contract may only be applied to the artifacts it was derived from.
+
+    The digest function is injected, so these run without `artifacts/`, which
+    is gitignored and absent in CI.
+    """
 
     def test_refuses_a_contract_registered_against_other_artifacts(self):
         with self.assertRaisesRegex(SystemExit, 'regenerate the contract'):
-            me.check_contract_artifacts({'eval_npy_sha256': '0' * 64})
+            me.check_contract_artifacts({'eval_npy_sha256': '0' * 64},
+                                        digest=lambda p: 'f' * 64)
+
+    def test_accepts_a_contract_whose_digests_still_match(self):
+        want = 'a' * 64
+        got = me.check_contract_artifacts({'eval_npy_sha256': want},
+                                          digest=lambda p: want)
+        self.assertEqual(got, {str(me.EVAL_NPY): want})
 
     def test_ignores_fields_the_contract_does_not_record(self):
         # An older contract without these keys must not be rejected outright;
         # only a recorded-and-mismatched digest is a failure.
-        self.assertEqual(me.check_contract_artifacts({}), {})
+        self.assertEqual(me.check_contract_artifacts({}, digest=lambda p: None), {})
+
+    def test_a_missing_artifact_is_stale_not_a_traceback(self):
+        # An artifact we cannot hash is unverifiable, so it must fail the same
+        # explanatory way a mismatch does.
+        stale = me.stale_digests({me.EVAL_NPY: '0' * 64}, digest=lambda p: None)
+        self.assertEqual(stale[str(me.EVAL_NPY)]['now'], 'missing')
+
+    def test_real_digest_helper_returns_none_for_an_absent_file(self):
+        self.assertIsNone(me.digest_or_none(Path('does/not/exist.npy')))
 
 
 class TestLoadInputs(unittest.TestCase):

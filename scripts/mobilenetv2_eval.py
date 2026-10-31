@@ -264,7 +264,32 @@ def analyze(a):
                      indent=2))
 
 
-def check_contract_artifacts(doc):
+def digest_or_none(path):
+    """SHA256, or None when the artifact is not there to be hashed."""
+    try:
+        return sha(path)
+    except OSError:
+        return None
+
+
+def stale_digests(expected, digest=digest_or_none):
+    """Pure: {path: registered sha} -> the entries that no longer match.
+
+    A file that cannot be read counts as stale. An artifact we are unable to
+    verify is not a passing one, and it must produce the same explanatory
+    failure as a mismatch rather than a traceback.
+    """
+    out = {}
+    for path, want in expected.items():
+        if not want:
+            continue
+        now = digest(path)
+        if now != want:
+            out[str(path)] = {'registered': want, 'now': now or 'missing'}
+    return out
+
+
+def check_contract_artifacts(doc, digest=digest_or_none):
     """Refuse to apply a contract that was registered against other artifacts.
 
     The per-image atols are only meaningful for the exact corpus and host
@@ -275,8 +300,7 @@ def check_contract_artifacts(doc):
     expected = {EVAL_NPY: doc.get('eval_npy_sha256'), EVAL_CSV: doc.get('eval_csv_sha256'),
                 MANIFEST: doc.get('corpus_manifest_sha256'),
                 HOST_LOGITS: doc.get('artifacts', {}).get(HOST_LOGITS.name, {}).get('sha256')}
-    stale = {str(path): {'registered': want, 'now': sha(path)}
-             for path, want in expected.items() if want and sha(path) != want}
+    stale = stale_digests(expected, digest)
     if stale:
         raise SystemExit('FAIL: artifacts differ from those '
                          f'{CONTRACT} was registered against; regenerate the contract: '
