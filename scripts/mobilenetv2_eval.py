@@ -220,6 +220,9 @@ def analyze(a):
     ref = np.load(HOST_LOGITS, allow_pickle=False)
     ref_top1 = [top1(v) for v in ref]
     out = meta_block({'images': len(y), 'host_reference_top1': accuracy(y, ref_top1)})
+    if CONTRACT.exists():
+        out['contract_artifacts_verified'] = check_contract_artifacts(
+            json.loads(CONTRACT.read_text()))
 
     variants = {}
     for name, dirs in (('fp16', a.fp16), ('i8', a.i8), ('host', a.host)):
@@ -259,6 +262,26 @@ def analyze(a):
                       'predictions': out['predictions'],
                       **({'fp16_vs_i8': out['fp16_vs_i8']} if 'fp16_vs_i8' in out else {})},
                      indent=2))
+
+
+def check_contract_artifacts(doc):
+    """Refuse to apply a contract that was registered against other artifacts.
+
+    The per-image atols are only meaningful for the exact corpus and host
+    references they were derived from, so a corpus or reference regeneration
+    after the contract was written must fail loudly here rather than silently
+    misapply someone else's tolerances.
+    """
+    expected = {EVAL_NPY: doc.get('eval_npy_sha256'), EVAL_CSV: doc.get('eval_csv_sha256'),
+                MANIFEST: doc.get('corpus_manifest_sha256'),
+                HOST_LOGITS: doc.get('artifacts', {}).get(HOST_LOGITS.name, {}).get('sha256')}
+    stale = {str(path): {'registered': want, 'now': sha(path)}
+             for path, want in expected.items() if want and sha(path) != want}
+    if stale:
+        raise SystemExit('FAIL: artifacts differ from those '
+                         f'{CONTRACT} was registered against; regenerate the contract: '
+                         + json.dumps(stale, indent=2))
+    return {str(p): v for p, v in expected.items() if v}
 
 
 def predictions(out, n):

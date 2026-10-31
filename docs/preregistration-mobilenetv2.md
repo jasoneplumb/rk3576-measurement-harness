@@ -128,7 +128,11 @@ run has produced.
 - **V, integrity:** every invocation records the pinned model/input/reference
   SHA256s, the registered protocol (30 / 200 / 3; atol 0.1 / rtol 0 on the
   golden path), `git_commit` with a clean tracked tree, one loaded runtime
-  library equal to the pinned librknnrt SHA256, and one boot.
+  library equal to the pinned librknnrt SHA256, and one boot. The analyzer
+  additionally refuses to run when the corpus inputs, labels, manifest or host
+  references differ from the digests `mobilenetv2_contract.json` was registered
+  against, so a regenerated corpus cannot silently reuse another corpus's
+  per-image tolerances.
 
 ## Interpretation (fixed now)
 

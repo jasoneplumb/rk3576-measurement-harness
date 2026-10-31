@@ -96,6 +96,19 @@ class TestStatisticsAreShared(unittest.TestCase):
             self.assertIs(getattr(me, name), getattr(ce, name), name)
 
 
+class TestContractArtifactGuard(unittest.TestCase):
+    """A contract may only be applied to the artifacts it was derived from."""
+
+    def test_refuses_a_contract_registered_against_other_artifacts(self):
+        with self.assertRaisesRegex(SystemExit, 'regenerate the contract'):
+            me.check_contract_artifacts({'eval_npy_sha256': '0' * 64})
+
+    def test_ignores_fields_the_contract_does_not_record(self):
+        # An older contract without these keys must not be rejected outright;
+        # only a recorded-and-mismatched digest is a failure.
+        self.assertEqual(me.check_contract_artifacts({}), {})
+
+
 class TestLoadInputs(unittest.TestCase):
     def test_rejects_the_wrong_tensor_shape(self):
         import tempfile
