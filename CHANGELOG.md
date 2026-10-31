@@ -6,6 +6,108 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-10-31
+
+Three pre-registered board experiments answered, and a method correction that
+changes how every future power comparison must be read.
+- **Workloads:** MobileNetV2 joins the suite as a real classification
+  workload — board fp16 reproduces the host fp32 reference exactly in
+  accuracy, while int8 costs no resolvable top-1 accuracy yet changes one
+  prediction in seven.
+- **Placement:** #17's slow thread-mode repeats are attributed to EAS putting
+  a context's host work on an A53 — 12 of 12 repeats classified correctly.
+- **Energy:** the duty-cycling energy trade-off Stage 6 had to defer is now
+  measured. Batching saves at most 38 mW of whole-device power, ~13% of what
+  the pipeline itself costs.
+- **Method, and the most portable result here:** the limiting term on a
+  power *difference* between windows is **session repeatability, not the
+  instrument**. v0.10.0's 0.017% is a per-window budget; a cross-window
+  difference is bounded by ~27 mW, eight times larger.
+
+### Added
+- MobileNetV2 workload (#38, PRs #62/#63), pre-registered
+  (`docs/preregistration-mobilenetv2.md`, merged before any measured run).
+  - `scripts/prepare_mobilenetv2.py`, `scripts/mobilenetv2_corpus.py`: the
+    SHA256-pinned zoo model and the ImageNetV2 matched-frequency corpus
+    (revision and archive digest pinned), with a golden-contract check.
+  - Results (`docs/results-mobilenetv2.md`): board fp16 **531/1000 = host
+    fp32's 531/1000**, 99.6% top-1 agreement, and **zero** flips in either
+    direction — every disagreement was an image both arms got wrong. int8
+    525/1000, 85.4% agreement, exact McNemar **p = 0.48**, so no resolvable
+    accuracy cost despite 14.6% of predictions changing. int8's runtime call
+    is **1.67× faster**.
+  - P1 **FAILS for int8** as a specification error, disclosed: the golden
+    tolerance was derived from the *fp16* simulator's deviation and cannot
+    bound int8, which the contract document already said. P4 also FAILS —
+    int8 was predicted to be the worse arm and is not resolvably worse.
+  - **Measure int8's speedup with the vendor control:** Python call overhead
+    hides it.
+- Placement attribution for #17's thread-mode ceiling (#44, PR #61),
+  pre-registered (`docs/preregistration-multicontext-placement.md`).
+  - Results (`docs/results-multicontext-placement.md`): **12/12** arm-3
+    repeats classified correctly — every slow repeat A53-attributed, every
+    fast one not (P1, P3 PASS).
+  - **P2 FAILS for missing evidence**, as registered: thread mode produced
+    **zero** clean arm-3 repeats in either pass, so the residual interpreter
+    effect has no unpinned baseline to measure against. It is not measurable
+    unpinned.
+- Duty-cycled whole-device energy (#60, PRs #64/#65), pre-registered
+  (`docs/preregistration-kws-stage6-energy.md`, merged before any measured
+  window). This closes the gap Stage 6 left open for want of an instrument
+  and v0.10.0's energy coverage named explicitly.
+  - `scripts/fnb58_stage6_energy_analyze.py` **imports** v0.10.0's analyzer
+    rather than restating it, so the gap rule, integration, offset
+    resolution, rail statistic and per-window budget are reused unchanged.
+    New and registered: 600 s window bounds, a `CLOCK_MONOTONIC` bracketing
+    check, per-arm aggregation, the repeatability floor, and P1–P7.
+  - `scripts/kws_stage6_energy_board.sh` runs Stage 6's unchanged arm entry
+    point one arm at a time, detached, so each window records its own
+    residency delta over the same interval as its power.
+  - `scripts/fnb58_stage6_session.sh` scripts the whole mark sequence: every
+    end mark landed 0.40–0.55 s late, against 201 s hand-issued in v0.10.0.
+  - Results (`docs/results-kws-stage6-energy.md`): twelve valid 600 s
+    windows, six arms × two passes, one boot, one continuous 10,034.7 s
+    capture, 0 CRC-bad packets in 250,880, no wedge, no power loss. Batching
+    changes whole-device average power by **at most 0.0383 W**; only the 1 s
+    ALSA-period arm resolves (3.2696 ± 0.0018 W against the unbatched
+    3.3079 ± 0.0017 W). The pipeline's own cost is **+0.2878 W, resolved**.
+  - **P6 and P7 FAIL as findings.** P6's ordering inversion is 9.6 mW,
+    **2.8× below the resolution floor**, so the prediction was stronger than
+    the design could test (follow-up #66). P7 fails because Stage 6's P8 is
+    short by 0.0031 in one pass — anticipated in the pre-registration, which
+    fixed the consequence in advance: no power figure is invalidated and the
+    claim narrows to "the regimes as measured in this session".
+  - Batching **reshapes the power distribution far more than the mean**: the
+    1 s arms drop the median ~80 mW while raising p95 ~440 mW, with 1.0–2.4%
+    of samples above 4.0 W against the unbatched 0.16%.
+
+### Changed
+- **How a boundary-3 uncertainty figure may be read.** v0.10.0 reported
+  0.0150–0.0177% per window and that remains correct, but #60 establishes it
+  is **not** the resolution of a difference between two windows. At 600 s the
+  summed budget on a cross-arm difference is 3.2–3.4 mW while measured
+  same-arm pass-to-pass agreement is **1.7–27.3 mW**. The registered floor is
+  now `max(u_a + u_b, u_repeat)`; judged on the budget alone, three of #60's
+  four batched arms would have been reported as resolved savings that are
+  drift. Any future experiment comparing power across windows needs at least
+  two passes per condition and a pre-registered repeatability floor.
+  The drift is **not** a thermal ramp and its source is NOT identified
+  (follow-up #67).
+- `docs/design-wake-word-slice.md`: roadmap row 6 and stub 4 record #60's
+  result (PR #68). The document had still asserted Stage 6's energy was NOT
+  measured and that the trade-off needed a better instrument than Stage 5's.
+
+### Unchanged — still NOT measured
+- **Boundaries 1 (inference-only) and 2 (per-subsystem) energy**: no rail
+  sensing. No difference in #60 is attributed to any subsystem, including the
+  38 mW saving.
+- Per-inference energy: every figure is average power × duration.
+- Instrument absolute calibration and meter self-consumption: NOT
+  characterized; the latter is part of the boundary as wired.
+- Issue #3's Stage 7 (second low-power target) and Stage 8 (OpenTelemetry
+  export) remain unstarted, so the platform's portability claim is still
+  untested on a second device.
+
 ## [0.10.0] - 2026-10-30
 
 Two pre-registered board experiments answered, and the measurement side of
@@ -730,7 +832,8 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.7.0...v0.8.0
