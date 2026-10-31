@@ -1,0 +1,79 @@
+#!/bin/sh
+# Bench-host driver for the Stage 6 duty-cycled energy session (issue #60,
+# docs/preregistration-kws-stage6-energy.md). One window per arm, in the
+# registered order, each bracketed exactly as #56 registered:
+#
+#   offset probe -> arm launched detached -> SETTLE_S -> start mark
+#   -> WINDOW_S with NO ssh to the board -> end mark -> offset probe
+#   -> wait for the arm to exit -> GAP_S before the next window
+#
+# The sequence is scripted because a hand-issued end mark landed 201 s late in
+# #56 and stretched that window to 2001 s. Nothing here touches the meter:
+# scripts/fnb58_logger.py runs separately, one continuous capture for the
+# whole session, started before the first window and stopped after the last.
+#
+#   run <pass>:<arm> [...]   drive those windows in order
+#   one <pass> <arm>         a single window
+#
+# Run it detached, under `caffeinate -dimsu`, with its log on the host:
+#   nohup caffeinate -dimsu scripts/fnb58_stage6_session.sh run \
+#     1:I0 1:B200 ... > <evidence>/session.log 2>&1 &
+#
+# A window that fails is logged and the session continues to the next one;
+# the registered re-run policy (one re-run per window, instrument/logging
+# failure only) is the operator's decision afterwards, never this script's.
+BOARD=${BOARD:-radxa@192.168.1.210}
+BOARD_DIR=${BOARD_DIR:-rk3576-harness}
+EVID=${EVID:-results_board_kws_stage6_energy}
+# Registered timings. The 600 s window sits inside the arm's 720 s run, 45 s
+# after its launch, leaving a 75 s tail so a late end mark is still bracketed.
+SETTLE_S=${SETTLE_S:-45}
+WINDOW_S=${WINDOW_S:-600}
+GAP_S=${GAP_S:-30}
+STAGE5=scripts/kws_stage5_board.sh
+STAGE6E=scripts/kws_stage6_energy_board.sh
+
+say() { echo "$(date -u +%FT%TZ) $*"; }
+bssh() { ssh -o BatchMode=yes "$BOARD" "cd $BOARD_DIR && $*"; }
+
+probe() {         # $1: tag — appends one record to the window's offsets file
+  python3 scripts/host_board_clock_offset.py --host "$BOARD" \
+    --out "$EVID/$1_offsets.json"
+}
+
+one() {           # $1: pass, $2: arm
+  tag="s6e_p$1_$2"
+  say "WINDOW_BEGIN $tag"
+  probe "$tag" || { say "WINDOW_ABORT $tag: offset probe failed"; return 1; }
+  bssh "$STAGE6E arm-start $1 $2" \
+    || { say "WINDOW_ABORT $tag: arm-start failed"; return 1; }
+  sleep "$SETTLE_S"
+  bssh "$STAGE5 mark ${tag}_start" \
+    || { say "WINDOW_ABORT $tag: start mark failed"; return 1; }
+  say "MARKED ${tag}_start; $WINDOW_S s with no board ssh"
+  sleep "$WINDOW_S"
+  bssh "$STAGE5 mark ${tag}_end" || say "WINDOW_FAIL $tag: end mark failed"
+  say "MARKED ${tag}_end"
+  probe "$tag" || say "WINDOW_FAIL $tag: closing offset probe failed"
+  bssh "$STAGE6E arm-wait $1 $2" || say "WINDOW_FAIL $tag: arm-wait failed"
+  say "WINDOW_END $tag"
+}
+
+mkdir -p "$EVID"
+case "${1:-}" in
+  run)
+    shift
+    [ -n "${1:-}" ] || { echo "run needs <pass>:<arm> ..." >&2; exit 2; }
+    say "SESSION_START board $BOARD windows $* settle $SETTLE_S window $WINDOW_S"
+    for spec in "$@"; do
+      one "${spec%%:*}" "${spec##*:}" || say "WINDOW_SKIPPED $spec"
+      sleep "$GAP_S"
+    done
+    say "SESSION_END"
+    ;;
+  one)
+    [ -n "${3:-}" ] || { echo "one needs <pass> <arm>" >&2; exit 2; }
+    one "$2" "$3"
+    ;;
+  *) echo "usage: $0 run <pass>:<arm> [...] | one <pass> <arm>" >&2; exit 2 ;;
+esac
