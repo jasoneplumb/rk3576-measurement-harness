@@ -125,15 +125,22 @@ execution time.
   failed validation, which is a measured result; the re-run policy forbids
   re-running because of what was measured. Their evidence is complete (600
   samples each) and is reported above as P1's int8 FAIL.
-- **A ~75-minute unexplained power loss preceded this session.** The journal
-  shows the previous boot ending 2026-10-30 22:28:26Z — when the #44 session
-  last touched the board — and the current boot starting 23:43:41Z. This is the
-  **second** unexplained power event in three days (`docs/results-resnet50-ddr.md`
-  records one on 2026-10-29). All of this session's invocations ran inside the
-  single boot that began 23:40:24Z, as registered, and no undervoltage, oops or
-  thermal event appears in this boot's log. It remains a standing environmental
-  caveat for unattended runs on this bench, and a reason the short detached
-  batches used here are preferable to long ones.
+- **An unexplained power loss of at most ~72 minutes preceded this session.**
+  Two clocks are involved and they measure different things, so both are given:
+  the previous boot's **last journal entry** is 2026-10-30 22:28:26Z — when the
+  #44 session last touched the board — and the kernel booted at **23:40:24Z**
+  (`uptime -s`), a gap of **71 min 58 s**. `journalctl --list-boots` reports the
+  current boot's first entry at 23:43:41Z, about 3 minutes after kernel boot,
+  which is journald starting rather than the board powering on. The outage is
+  therefore **at most** ~72 minutes: power may have been lost at any point after
+  the last log entry, so the gap bounds it rather than measuring it. This is the
+  **second** unexplained power event in three days
+  (`docs/results-resnet50-ddr.md` records one on 2026-10-29). All of this
+  session's invocations ran inside the single boot that began 23:40:24Z, as
+  registered, and no undervoltage, oops or thermal event appears in this boot's
+  log. It remains a standing environmental caveat for unattended runs on this
+  bench, and a reason the short detached batches used here are preferable to
+  long ones.
 - **User audio units were not stopped and no keeper session was held.** This
   experiment's pre-registration does not register audio handling (unlike KWS
   Stage 5 or #41), so this is the registered condition rather than a deviation;
