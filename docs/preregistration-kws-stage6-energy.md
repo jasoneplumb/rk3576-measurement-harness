@@ -180,6 +180,15 @@ perturbation is at the window edges, as in Stage 5 and #56. Marks append to
 `results_board_kws_stage5/marks.jsonl`, which therefore carries Stage 5's,
 #56's and this session's marks; the labels are unique.
 
+**One arm at a time, enforced.** `kws_stage6_board.sh arm` has no
+no-pipeline guard of its own, so an arm left running by an aborted window
+would contaminate the next window's condition without failing any validity
+check. Two things prevent it: a window aborted after its arm was launched
+always tears that arm down (`arm-stop`), and `arm-start` **refuses** while
+any `live_eval.py` or `ea_capture` process is still running. A stray arm
+therefore produces a loud refusal and a skipped window, never a silent
+overlap.
+
 **Bracketing is proven, not assumed.** Marks record `monotonic_s` and each
 arm records its own CLOCK_MONOTONIC span (`live_run.json`'s
 `monotonic_span_ns`, or I0's two residency snapshots) — the same board clock,

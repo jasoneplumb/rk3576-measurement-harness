@@ -7,7 +7,17 @@
 #
 #   arm-start <pass> <arm>   launch one Stage 6 arm DETACHED for ARM_RUN_S via
 #                            `kws_stage6_board.sh arm`, and return at once so
-#                            the host can settle, mark, wait, mark
+#                            the host can settle, mark, wait, mark. Refuses
+#                            while any pipeline or capture process is still
+#                            running: `kws_stage6_board.sh arm` has no
+#                            no_pipeline guard of its own, and a stray arm
+#                            from an aborted window would contaminate this
+#                            one without failing any of the nine registered
+#                            validity checks. Loud refusal, never silent
+#                            overlap.
+#   arm-stop <pass> <arm>    tear down a launched arm and its children, for
+#                            the host driver's abort path (an arm launched
+#                            into a window whose marks then failed)
 #   arm-wait <pass> <arm>    block until that arm's process exits (host-side
 #                            turnaround only; never called between marks)
 #   arm-alive <pass> <arm>   print ALIVE/EXITED for that arm
@@ -44,10 +54,16 @@ complete() {      # $1: run dir, $2: arm — the evidence an arm must leave
   fi
 }
 
+no_pipeline() {   # every arm, I0 included, starts from a quiet board
+  pgrep -f "[l]ive_eval.py" > /dev/null && fail "live_eval.py is running; arm-stop the previous arm first" || true
+  pgrep -f "[e]a_capture" > /dev/null && fail "ea_capture is running; arm-stop the previous arm first" || true
+}
+
 mkdir -p "$STATE"
 case "${1:-}" in
   arm-start)
     [ -n "${3:-}" ] || fail "arm-start needs <pass> <arm>"
+    no_pipeline
     d=$(dir_for "$2" "$3")
     [ ! -e "$d" ] || fail "$d exists; archive it first"
     mkdir -p "$OUT"
@@ -60,6 +76,24 @@ case "${1:-}" in
   arm-alive)
     p=$(pid_for "$2" "$3")
     if [ -s "$p" ] && kill -0 "$(cat "$p")" 2>/dev/null; then echo ALIVE; else echo EXITED; fi
+    ;;
+  arm-stop)
+    [ -n "${3:-}" ] || fail "arm-stop needs <pass> <arm>"
+    p=$(pid_for "$2" "$3")
+    [ -s "$p" ] && kill "$(cat "$p")" 2>/dev/null || true
+    # The arm's children outlive their launcher shell, so they are named
+    # explicitly. Only one arm ever runs at a time, so this cannot reach
+    # another window's processes.
+    pkill -f "live_eval.py --cpus 4-7 --mode run" 2>/dev/null || true
+    pkill -f "ea_capture" 2>/dev/null || true
+    sleep 3
+    log "ARM_STOP p$2 $3"
+    if pgrep -f "[l]ive_eval.py|[e]a_capture" > /dev/null; then
+      echo "ARM_STOP p$2 $3 INCOMPLETE: processes remain" >&2
+      pgrep -af "[l]ive_eval.py|[e]a_capture" >&2 || true
+      exit 1
+    fi
+    echo "ARM_STOPPED p$2 $3"
     ;;
   arm-wait)
     p=$(pid_for "$2" "$3")
@@ -110,6 +144,6 @@ case "${1:-}" in
     echo "uptime $(uptime -p)"
     echo "now_utc $(date -u +%FT%T.%3NZ)"
     ;;
-  *) echo "usage: $0 arm-start <pass> <arm> | arm-alive <pass> <arm> | arm-wait <pass> <arm> | schedule-write | recompute-all | recompute-status | boot" >&2
+  *) echo "usage: $0 arm-start <pass> <arm> | arm-stop <pass> <arm> | arm-alive <pass> <arm> | arm-wait <pass> <arm> | schedule-write | recompute-all | recompute-status | boot" >&2
      exit 2 ;;
 esac

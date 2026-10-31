@@ -22,6 +22,12 @@
 # A window that fails is logged and the session continues to the next one;
 # the registered re-run policy (one re-run per window, instrument/logging
 # failure only) is the operator's decision afterwards, never this script's.
+#
+# A window aborted after its arm was launched always tears that arm down
+# (`arm-stop`) before returning. An arm left running would contaminate the
+# next window's condition without failing any of the nine registered validity
+# checks, which is why the board side also refuses to start an arm while one
+# is still running.
 BOARD=${BOARD:-radxa@192.168.1.210}
 BOARD_DIR=${BOARD_DIR:-rk3576-harness}
 EVID=${EVID:-results_board_kws_stage6_energy}
@@ -41,21 +47,29 @@ probe() {         # $1: tag — appends one record to the window's offsets file
     --out "$EVID/$1_offsets.json"
 }
 
+abort() {         # $1: reason — never leave a launched arm running
+  say "WINDOW_ABORT $tag: $1"
+  bssh "$STAGE6E arm-stop $pass $arm" \
+    || say "WINDOW_ABORT $tag: arm-stop FAILED; the board may still be "\
+"running an arm, and the next arm-start will refuse until it is cleared"
+  return 1
+}
+
 one() {           # $1: pass, $2: arm
-  tag="s6e_p$1_$2"
+  pass=$1; arm=$2; tag="s6e_p${pass}_${arm}"
   say "WINDOW_BEGIN $tag"
   probe "$tag" || { say "WINDOW_ABORT $tag: offset probe failed"; return 1; }
-  bssh "$STAGE6E arm-start $1 $2" \
+  bssh "$STAGE6E arm-start $pass $arm" \
     || { say "WINDOW_ABORT $tag: arm-start failed"; return 1; }
   sleep "$SETTLE_S"
-  bssh "$STAGE5 mark ${tag}_start" \
-    || { say "WINDOW_ABORT $tag: start mark failed"; return 1; }
+  bssh "$STAGE5 mark ${tag}_start" || abort "start mark failed" || return 1
   say "MARKED ${tag}_start; $WINDOW_S s with no board ssh"
   sleep "$WINDOW_S"
   bssh "$STAGE5 mark ${tag}_end" || say "WINDOW_FAIL $tag: end mark failed"
   say "MARKED ${tag}_end"
   probe "$tag" || say "WINDOW_FAIL $tag: closing offset probe failed"
-  bssh "$STAGE6E arm-wait $1 $2" || say "WINDOW_FAIL $tag: arm-wait failed"
+  bssh "$STAGE6E arm-wait $pass $arm" \
+    || { say "WINDOW_FAIL $tag: arm-wait failed"; abort "arm did not exit"; }
   say "WINDOW_END $tag"
 }
 
