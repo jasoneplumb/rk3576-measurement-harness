@@ -27,6 +27,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [ResNet50 DDR level pre-registration](docs/preregistration-resnet50-ddr.md) ·
 [ResNet50 DDR level](docs/results-resnet50-ddr.md) ·
 [MobileNetV2 pre-registration](docs/preregistration-mobilenetv2.md) ·
+[MobileNetV2 fp16 vs int8](docs/results-mobilenetv2.md) ·
 [STREAM co-run pre-registration](docs/preregistration-stream-corun.md) ·
 [STREAM co-run](docs/results-stream-corun.md) ·
 [process-level parallelism](docs/results-process-parallelism.md) ·
