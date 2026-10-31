@@ -193,9 +193,15 @@ def load_run(d):
     return meta, rows, calls
 
 
-def variant(dirs):
+def variant(dirs, expected_sha=None):
     """Pooled per-image top-1 over one model's runs; a disagreement between
-    passes is recorded rather than averaged away."""
+    passes is recorded rather than averaged away.
+
+    `expected_sha` is the model SHA256 the pre-registration pinned for this
+    arm. RKNN exports are not byte-reproducible, so agreement among the run
+    directories is not enough: a stale rebuild or a mislabeled result
+    directory would otherwise be analyzed as the registered model.
+    """
     metas, all_calls, lat = [], [], []
     for d in dirs:
         meta, rows, calls = load_run(d)
@@ -205,6 +211,9 @@ def variant(dirs):
     shas = {m['model_sha256'] for m in metas}
     if len(shas) != 1:
         raise SystemExit(f'FAIL: runs mix model SHAs: {shas}')
+    if expected_sha and shas != {expected_sha}:
+        raise SystemExit(f'FAIL: {[str(d) for d in dirs]} ran model {shas.pop()}, '
+                         f'not the registered {expected_sha}')
     calls = np.concatenate(all_calls, axis=0)
     per_pass_top1 = [[top1(v) for v in call] for call in calls]
     stable = [len({p[i] for p in per_pass_top1}) == 1 for i in range(calls.shape[1])]
@@ -224,22 +233,33 @@ def analyze(a):
         out['contract_artifacts_verified'] = check_contract_artifacts(
             json.loads(CONTRACT.read_text()))
 
+    doc = json.loads(CONTRACT.read_text()) if CONTRACT.exists() else {}
+    registered = {name: doc.get('artifacts', {}).get(art.name, {}).get('sha256')
+                  for name, art in (('fp16', FP16_RKNN), ('i8', I8_RKNN), ('host', ONNX))}
+    out['registered_model_sha256'] = registered
+
     variants = {}
     for name, dirs in (('fp16', a.fp16), ('i8', a.i8), ('host', a.host)):
         if dirs:
-            v, calls = variant([Path(d) for d in dirs])
+            v, calls = variant([Path(d) for d in dirs], registered.get(name))
             v['top1_accuracy'] = accuracy(y, v['top1'])
             k = sum(int(p == t) for p, t in zip(v['top1'], y))
             v['wilson95'] = wilson_interval(k, len(y))
             if name != 'host':
                 v['vs_host_reference'] = paired(y, ref_top1, v['top1'])
-                if CONTRACT.exists():
-                    atols = [r['atol'] for r in json.loads(CONTRACT.read_text())['per_image']]
-                    # An image passes only if every pass of it passes.
-                    ev = per_clip(list(calls),
-                                  lambda j, o: contract_l(o, ref[j], atols[j]))
-                    v['contract_l'] = {'passed': sum(1 for r in ev if r['pass']),
-                                       'of': len(ev)}
+            # The per-image atols come from the FP16 simulator's deviation, so
+            # they bound fp16 only. contract() says int8 is "recorded ... not
+            # held to atol", and scoring int8 against them would write a
+            # number that tests nothing and invites misreading later.
+            if name == 'fp16' and doc:
+                atols = [r['atol'] for r in doc['per_image']]
+                # An image passes only if every pass of it passes.
+                ev = per_clip(list(calls), lambda j, o: contract_l(o, ref[j], atols[j]))
+                v['contract_l'] = {'passed': sum(1 for r in ev if r['pass']), 'of': len(ev)}
+            elif name == 'i8':
+                v['contract_l'] = None
+                v['contract_l_note'] = ('not applicable: the registered atols are the fp16 '
+                                        'simulator deviation and do not bound int8')
             variants[name] = v
     out['variants'] = variants
 

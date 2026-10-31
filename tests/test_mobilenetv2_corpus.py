@@ -6,6 +6,7 @@ They also pin that the evaluator reuses KWS Stage 2's statistics rather than
 reimplementing them -- if those diverge, the two workloads stop being
 comparable on the pre-registered rules.
 """
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -127,6 +128,44 @@ class TestContractArtifactGuard(unittest.TestCase):
 
     def test_real_digest_helper_returns_none_for_an_absent_file(self):
         self.assertIsNone(me.digest_or_none(Path('does/not/exist.npy')))
+
+
+class TestVariantModelIdentity(unittest.TestCase):
+    """RKNN exports are not byte-reproducible, so the registered SHA must be
+    enforced, not merely self-consistent across run directories."""
+
+    def _run_dir(self, root, name, model_sha, images=2, passes=1):
+        d = Path(root) / name
+        d.mkdir(parents=True)
+        (d / me.RUN).write_text(json.dumps({
+            'model_sha256': model_sha, 'images': images, 'passes': passes}))
+        (d / me.ROWS).write_text(''.join(json.dumps(
+            {'pass': p, 'index': i, 'top1': 0, 'output': [1.0, 0.0],
+             'inference_us': 1.0}) + '\n'
+            for p in range(passes) for i in range(images)))
+        return d
+
+    def test_rejects_a_run_of_an_unregistered_model(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            d = self._run_dir(root, 'r', 'a' * 64)
+            with self.assertRaisesRegex(SystemExit, 'not the registered'):
+                me.variant([d], expected_sha='b' * 64)
+
+    def test_accepts_the_registered_model(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            d = self._run_dir(root, 'r', 'a' * 64)
+            v, _ = me.variant([d], expected_sha='a' * 64)
+            self.assertEqual(v['model_sha256'], 'a' * 64)
+
+    def test_still_rejects_runs_that_mix_models(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            d1 = self._run_dir(root, 'r1', 'a' * 64)
+            d2 = self._run_dir(root, 'r2', 'b' * 64)
+            with self.assertRaisesRegex(SystemExit, 'mix model SHAs'):
+                me.variant([d1, d2])
 
 
 class TestLoadInputs(unittest.TestCase):
