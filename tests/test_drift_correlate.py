@@ -307,6 +307,26 @@ class UntestableTest(unittest.TestCase):
             self.assertEqual(cov['why'], why)
         self.assertEqual(out['missing_covariates'], dc.MISSING_COVARIATES)
 
+    def test_every_missing_covariate_belongs_to_a_candidate_group(self):
+        """A MISSING_COVARIATES entry that no group lists would be invisible
+        to rollup(), so its candidate could be retired on a proxy alone."""
+        grouped = {c for members in dc.CANDIDATES.values() for c in members}
+        self.assertTrue(set(dc.MISSING_COVARIATES) <= grouped,
+                        set(dc.MISSING_COVARIATES) - grouped)
+
+    def test_spikes_cannot_be_eliminated_while_the_trigger_is_unrecorded(self):
+        # Both power-derived fractions held still in every pair...
+        per_window = {(arm, p): {'ge_4_0': 0.002, 'ge_3_5': 0.05}
+                      for arm in ARMS for p in (1, 2)}
+        out = build(per_window=per_window)
+        for name in ('ge_4_0_frac', 'ge_3_5_frac'):
+            self.assertEqual(out['covariates'][name]['verdict'],
+                             'ELIMINATED', name)
+        # ...but the excursions' own timing was never recorded, so the
+        # candidate stands.
+        self.assertEqual(out['candidate_verdicts']['2_spikes']['verdict'],
+                         'UNTESTABLE')
+
     def test_wifi_candidate_rolls_up_untestable(self):
         self.assertEqual(
             build()['candidate_verdicts']['5_wifi']['verdict'], 'UNTESTABLE')

@@ -126,7 +126,7 @@ CANDIDATES = {
                     "a53_min_khz_share", "a53_transitions_per_s",
                     "dmc_mean_mhz", "dmc_transitions", "npu_devfreq_mean_mhz",
                     "gpu_devfreq_mean_mhz", "vop_devfreq_mean_mhz"),
-    "2_spikes": ("ge_4_0_frac", "ge_3_5_frac"),
+    "2_spikes": ("ge_4_0_frac", "ge_3_5_frac", "spike_event_times"),
     "3_session_time": ("window_start_s",),
     "4_thermal": ("thermal_irq_per_s", "thermal_zone_temp_c",
                   "ambient_temp_c"),
