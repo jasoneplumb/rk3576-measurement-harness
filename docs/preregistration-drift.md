@@ -1,11 +1,10 @@
 # Pre-registration: the session drift that sets the boundary-3 resolution floor (issue #67)
 
-**DRAFT — not registered.** This file is a proposal awaiting owner
-adjudication. Nothing in it binds any run until it is merged; once merged it
-is fixed, and a change would need a new, committed addendum. The rules here
-are written to be fixed. A result outside a prediction is a finding, never a
-cue to adjust the protocol. A failed window is recorded as failed; the one
-registered re-run exception is in "Re-run policy" below.
+Registered on owner adjudication (2026-11-01) and merged before any measured
+window. The rules here are fixed; a change would need a new, committed
+addendum. A result outside a prediction is a finding, never a cue to adjust
+the protocol. A failed window is recorded as failed; the one registered
+re-run exception is in "Re-run policy" below.
 
 ## Question and scope
 
@@ -291,16 +290,21 @@ which makes the window invalid.
 
 ## Registered rules
 
-`scripts/fnb58_stage6_energy_analyze.py` is reused **unchanged** for
-per-window power, and therefore so is everything it inherits from #56:
+`scripts/fnb58_stage6_energy_analyze.py` is reused **by import** for
+per-window power — the same way #60's analyzer imported #56's — and therefore
+so is everything it inherits from #56:
 packet power, the 0.5 s gap rule, trapezoidal integration, offset resolution
 by median with worst-case uncertainty and spread, mark mapping, the 4.75 V
 rail statistic, and the per-window relative budget
 `2·u_offset/T + gap fraction + CRC-bad fraction`. **Gaps enter the budget;
 they are never filled with data.**
 
-A new analyzer, `scripts/drift_session_analyze.py`, implements the block
-statistics below and nothing else; its header constants are part of this
+A new analyzer, `scripts/drift_session_analyze.py`, **imports** that
+machinery and implements only what is new here: this registration's
+per-window validity (the `[230, 270]` s bound in place of #60's hard-coded
+`[580, 660]` s, and the tenth check — both below) and the block statistics.
+It does not run #60's analyzer unchanged: that script's `WINDOW_BOUNDS_S`
+would reject every 240 s window. Its header constants are part of this
 registration. **It does not exist yet: it must be written, tested and
 committed before the first window**, together with the instrumented-mark
 changes, and registering this file is what commits to that. Nothing in it
@@ -381,8 +385,8 @@ discovered afterwards.
   on 15.8 mW with a PASS on 27.3 mW is reported as a partial result, with
   both numbers.
 - **P5, #60's one resolved saving reproduces:** `mean(d_b)` ∈
-  **[+20, +57] mW** — #60's A0 − C1000 of +38.3 mW ± its own 27.3 mW floor
-  — and resolved above this design's floor. A FAIL is a cross-session
+  **[+11.0, +65.6] mW** — #60's A0 − C1000 of +38.3 mW ± its own 27.3 mW
+  floor — and resolved above this design's floor. A FAIL is a cross-session
   consistency **finding**, not a method failure; it would mean the one
   result #60 resolved does not reproduce, which is a result about the floor,
   not about batching.
