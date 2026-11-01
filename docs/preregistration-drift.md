@@ -123,7 +123,7 @@ Alternatives considered and rejected:
    the resolution claim demonstrable: **C1000 appears twice per block**, so
    each block yields a same-arm within-block difference (the direct analogue
    of #60's `u_repeat`, at the block timescale), and **A0 − C1000** is the
-   one difference #60 resolved (−38.3 mW), so P5 can check it reproduces.
+   one difference #60 resolved (+38.3 mW), so P5 can check it reproduces.
 2. **Longer windows.** Rejected on #66's own reasoning: it improves a term
    already 8× below the limit.
 3. **Controlling the governors.** Rejected as unavailable, not as
