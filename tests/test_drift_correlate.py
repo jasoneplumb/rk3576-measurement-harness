@@ -430,6 +430,31 @@ class PureHelperTest(unittest.TestCase):
         self.assertIsNone(dc.share_weighted_mean({}))
         self.assertIsNone(dc.share_weighted_mean(None))
 
+    def test_absent_counts_stay_none_and_never_become_zero(self):
+        self.assertIsNone(dc.none_or_float(None))
+        self.assertEqual(dc.none_or_float(7), 7.0)
+        self.assertIsNone(dc.per_s(None, 600.0))
+        self.assertIsNone(dc.per_s(600, 0))
+        self.assertAlmostEqual(dc.per_s(600, 300.0), 2.0)
+
+    def test_missing_policy_records_report_untestable_not_eliminated(self):
+        """A snapshot without the cpufreq/devfreq records must leave those
+        covariates UNTESTABLE: a fabricated zero would read as ELIMINATED,
+        which is the failure mode rollup() exists to prevent."""
+        delta = residency()
+        delta['cpufreq'] = {}
+        delta['devfreq'] = {}
+        delta['runtime_pm'] = {}
+        cov = dc.covariates(delta, stats(3.3))
+        for name in ('a72_transitions_per_s', 'a53_transitions_per_s',
+                     'dmc_transitions', 'a72_mean_khz', 'dmc_mean_mhz',
+                     'npu_devfreq_mean_mhz', 'npu_active_share'):
+            self.assertIsNone(cov[name], name)
+        study = dc.covariate_study(
+            {('A0', 1): {'covariates': cov}, ('A0', 2): {'covariates': cov}},
+            {'A0': {'d_power_w': 0.01}}, 'dmc_transitions')
+        self.assertEqual(study['verdict'], 'UNTESTABLE')
+
     def test_irq_rate_sums_matching_descriptors_and_zero_otherwise(self):
         irq = {'1': {'desc': 'Level dw-mci', 'per_s': 2.0},
                '2': {'desc': 'Level dw-mci-2', 'per_s': 3.0},

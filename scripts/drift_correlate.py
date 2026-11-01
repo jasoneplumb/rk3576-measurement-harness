@@ -161,6 +161,23 @@ def share_weighted_mean(table, scale=1.0):
                for k, v in table.items()) / scale
 
 
+def none_or_float(value):
+    """A recorded count as a float; None stays None.
+
+    An absent policy or devfreq record (which `residency.py`'s delta allows)
+    must not become a zero: a never-recorded covariate has to reach
+    `covariate_study` as None so it reports UNTESTABLE, not ELIMINATED.
+    """
+    return None if value is None else float(value)
+
+
+def per_s(count, elapsed_s):
+    """A recorded count as a rate; None when the count was not recorded."""
+    if count is None or not elapsed_s:
+        return None
+    return count / elapsed_s
+
+
 def irq_rate(interrupts, needle):
     """Summed per-second rate of every interrupt line whose descriptor
     contains `needle`. Zero when no line matches: an absent line in a delta
@@ -214,14 +231,15 @@ def covariates(delta, stats):
         "a72_mean_khz": share_weighted_mean(khz4),
         "a72_min_khz_share": (khz4.get("408000") or {}).get("share"),
         "a72_max_khz_share": (khz4.get("2208000") or {}).get("share"),
-        "a72_transitions_per_s": (pol4.get("transitions") or 0) / elapsed,
+        "a72_transitions_per_s": per_s(pol4.get("transitions"), elapsed),
         "a53_mean_khz": share_weighted_mean(pol0.get("khz", {})),
         "a53_min_khz_share": ((pol0.get("khz", {}).get("408000") or {})
                               .get("share")),
-        "a53_transitions_per_s": (pol0.get("transitions") or 0) / elapsed,
+        "a53_transitions_per_s": per_s(pol0.get("transitions"), elapsed),
         "dmc_mean_mhz": share_weighted_mean(dev.get("dmc", {}).get("hz", {}),
                                             scale=1e6),
-        "dmc_transitions": float(dev.get("dmc", {}).get("transitions") or 0),
+        "dmc_transitions": none_or_float(
+            dev.get("dmc", {}).get("transitions")),
         "npu_devfreq_mean_mhz": share_weighted_mean(npu_dev.get("hz", {}),
                                                     scale=1e6),
         "gpu_devfreq_mean_mhz": share_weighted_mean(gpu_dev.get("hz", {}),
