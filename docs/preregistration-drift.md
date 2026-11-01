@@ -103,7 +103,8 @@ falsifiable before any window runs:
   a limit, not a target.
 - The design therefore **fails to beat #60** only if the block differences
   scatter *more widely than across a 2.6 h session*: `SD > 33.4 mW`. That is
-  P4's pre-committed threshold.
+  P4's **hard** threshold (the 27.3 mW floor); P4's **pre-committed**
+  threshold is the stricter 15.8 mW above.
 - **Consequence for #66**, stated now: at 15.8 mW this design resolves the
   1 s arms' 25.7–38.3 mW but **not** the 200 ms arms' 6.8–16.5 mW. #66 needs
   the optimistic case, which is exactly what P3 and P4 test.
@@ -120,9 +121,9 @@ Alternatives considered and rejected:
 1. **All six of Stage 6's arms again.** Rejected: #67 is a question about
    repeatability at a fixed condition, and six arms spend the block budget
    on conditions instead of on repeats. The arms are chosen instead to make
-   the resolution claim demonstrable: **C1000 appears twice per block**, so
-   each block yields a same-arm within-block difference (the direct analogue
-   of #60's `u_repeat`, at the block timescale), and **A0 − C1000** is the
+   the resolution claim demonstrable: **each arm appears twice per block**,
+   so each block yields two same-arm within-block differences (the direct
+   analogue of #60's `u_repeat`, at the block timescale), and **A0 − C1000** is the
    one difference #60 resolved (+38.3 mW), so P5 can check it reproduces.
 2. **Longer windows.** Rejected on #66's own reasoning: it improves a term
    already 8× below the limit.
@@ -332,9 +333,14 @@ New in this registration:
 - **The block difference:** `d_b = mean(A0 windows of block b) −
   mean(C1000 windows of block b)`, over the block's two windows of each arm.
 - **`u_block`**, the within-block repeatability: the largest, over valid
-  blocks, of |the block's two C1000 windows' difference|. This is #60's
-  `u_repeat` statistic evaluated at the block timescale, and it is the
-  quantity that says whether the drift is slow or fast.
+  blocks **and over both arms**, of |the difference between that arm's two
+  windows in the block|. This is #60's `u_repeat` statistic — itself a
+  maximum over **all** arms — evaluated at the block timescale, and it is
+  the quantity that says whether the drift is slow or fast. The two arms'
+  pairs are not equivalent: C1000's two windows are adjacent (positions 2
+  and 3), while A0's bracket the block (positions 1 and 4), spanning three
+  window-slots against C1000's one. A0's pair is therefore the more
+  conservative of the two. Both are included; neither may be dropped.
 - **The resolution rule for this design.** A difference is **resolved** only
   when it exceeds
   `max(u_a + u_b, 2·SD(d_b)/√n_blocks, u_block)`,
@@ -391,7 +397,7 @@ discovered afterwards.
   result #60 resolved does not reproduce, which is a result about the floor,
   not about batching.
 - **P6, governor residency is stable at the block timescale:** within every
-  valid block, the two C1000 windows' A72 mean frequency differ by ≤ **5 %**
+  valid block, each arm's two windows' A72 mean frequency differ by ≤ **5 %**
   of their mean, and the DDR sits at a single operating point for ≥ **99.9 %**
   of every window (#60 measured ≥ 99.98 % at 1320 MHz, so this is a real
   threshold, not a formality). **FAIL** ⇒ the governors do move at the block
@@ -399,7 +405,7 @@ discovered afterwards.
   consequence is a root-enabled controlled session, pre-registered
   separately. **PASS** ⇒ governor residency is stable while power is not,
   which weakens the candidate without eliminating it.
-- **P7, thermal, now per window:** within every valid block, the two C1000
+- **P7, thermal, now per window:** within every valid block, each arm's two
   windows' mean thermal-zone temperature differ by ≤ **1.0 °C**. The
   **correlation** between a window's power and its zone temperature is
   **reported with n, not predicted** — no per-window thermal reading has
@@ -415,7 +421,7 @@ discovered afterwards.
   correlation with power is reported, not predicted.
 - **P9, the ≥ 4.0 W excursions, now timed:** excursions are extracted from
   the existing sample stream as events (start, duration, peak), and within
-  every valid block the two C1000 windows' excursion **duty** differs by
+  every valid block each arm's two windows' excursion **duty** differs by
   ≤ **0.5 pp**. #60 measured C1000's ≥ 4.0 W sample fraction at 2.35 % and
   0.99 % in its two passes — a 1.36 pp swing across the session — so
   0.5 pp is a real threshold at the block timescale. **FAIL** ⇒ the
@@ -518,9 +524,14 @@ from every statistic; none will be collected under this pre-registration.
   - **A bounds-only decomposition** of each arm's pass delta into its
     ≥ 4.0 W tail and the rest of the distribution: at C1000 the tail term
     moved **−69.0 to −49.9 mW** while the body moved **+22.6 to +41.7 mW**,
-    against a total of −27.3 mW. Both parts moved by more than `u_repeat`
-    in opposite directions. This is arithmetic on the power distribution,
-    attributed to nothing.
+    against a total of −27.3 mW. The two ranges are **paired, not
+    independent** — they sum to exactly −27.3 mW throughout, so the tail's
+    −69.0 goes with the body's +41.7 and the tail's −49.9 with the body's
+    +22.6. The tail exceeds `u_repeat` across its whole range; the body does
+    only at its upper end, falling below 27.3 mW at its lower end. So the
+    claim is that the parts moved in **opposite directions, with the tail
+    always larger than `u_repeat`** — not that both did. This is arithmetic
+    on the power distribution, attributed to nothing.
   - **An interval mismatch in #60's own covariates:** its residency deltas
     span each arm's whole 720 s run and merely *contain* the 600 s power
     window (83 % overlap). This protocol's instrumented marks fix that, and
