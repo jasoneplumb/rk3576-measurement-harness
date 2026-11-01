@@ -34,11 +34,18 @@
 set -e
 PY=.venv/bin/python
 STAGE6=scripts/kws_stage6_board.sh
-STATE=results_board_kws_stage6_energy
-OUT=results_board_kws_stage6_energy_runs
+# #60's values are the defaults, so unset this script behaves exactly as #60
+# registered it. #67's drift session (docs/preregistration-drift.md) reuses
+# the same arm mechanism — in-flight marker, subtree teardown, bracketing —
+# with its own state and run directories and 360 s arms, via S6E_STATE,
+# S6E_OUT and S6E_ARM_RUN_S. Its pass strings are b<block>_w<position>, so
+# a block's two same-arm windows get distinct run directories.
+STATE=${S6E_STATE:-results_board_kws_stage6_energy}
+OUT=${S6E_OUT:-results_board_kws_stage6_energy_runs}
 # 600 s registered window + 45 s settle before the start mark + tail, so the
 # arm's own capture span brackets the window even if the end mark is late.
-ARM_RUN_S=720
+# The drift session's 240 s window gets the same 45 s settle and 75 s tail.
+ARM_RUN_S=${S6E_ARM_RUN_S:-720}
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 log() { echo "$(date -u +%FT%TZ) $*" >> "$STATE/progress.log"; }
