@@ -36,8 +36,23 @@ EVID=${EVID:-results_board_kws_stage6_energy}
 SETTLE_S=${SETTLE_S:-45}
 WINDOW_S=${WINDOW_S:-600}
 GAP_S=${GAP_S:-30}
-STAGE5=scripts/kws_stage5_board.sh
 STAGE6E=scripts/kws_stage6_energy_board.sh
+# Extension points for #67's drift session (docs/preregistration-drift.md).
+# Unset, they reproduce #60 exactly: s6e_p<pass>_<arm> tags, #60's mark, and
+# the board script's own defaults. The drift session sets:
+#   EVID=results_board_kws_drift WINDOW_S=240 TAG_PREFIX=drift_
+#   MARK_CMD='.venv/bin/python scripts/drift_mark.py
+#             --out results_board_kws_drift/marks.jsonl'
+#   BOARD_ENV='S6E_ARM_RUN_S=360 S6E_STATE=results_board_kws_drift
+#              S6E_OUT=results_board_kws_drift_runs'
+# and runs the registered schedule, six blocks of A0, C1000, C1000, A0, with
+# pass strings b<block>_w<position> — giving the registered tags
+# drift_b<block>_w<position>_<arm>:
+#   run $(for b in 1 2 3 4 5 6; do printf 'b%s_w1:A0 b%s_w2:C1000 \
+#     b%s_w3:C1000 b%s_w4:A0 ' $b $b $b $b; done)
+TAG_PREFIX=${TAG_PREFIX:-s6e_p}
+MARK_CMD=${MARK_CMD:-scripts/kws_stage5_board.sh mark}
+BOARD_ENV=${BOARD_ENV:-}
 
 say() { echo "$(date -u +%FT%TZ) $*"; }
 bssh() { ssh -o BatchMode=yes "$BOARD" "cd $BOARD_DIR && $*"; }
@@ -49,26 +64,26 @@ probe() {         # $1: tag — appends one record to the window's offsets file
 
 abort() {         # $1: reason — never leave a launched arm running
   say "WINDOW_ABORT $tag: $1"
-  bssh "$STAGE6E arm-stop $pass $arm" \
+  bssh "$BOARD_ENV $STAGE6E arm-stop $pass $arm" \
     || say "WINDOW_ABORT $tag: arm-stop FAILED; the board may still be "\
 "running an arm, and the next arm-start will refuse until it is cleared"
   return 1
 }
 
 one() {           # $1: pass, $2: arm
-  pass=$1; arm=$2; tag="s6e_p${pass}_${arm}"
+  pass=$1; arm=$2; tag="${TAG_PREFIX}${pass}_${arm}"
   say "WINDOW_BEGIN $tag"
   probe "$tag" || { say "WINDOW_ABORT $tag: offset probe failed"; return 1; }
-  bssh "$STAGE6E arm-start $pass $arm" \
+  bssh "$BOARD_ENV $STAGE6E arm-start $pass $arm" \
     || { say "WINDOW_ABORT $tag: arm-start failed"; return 1; }
   sleep "$SETTLE_S"
-  bssh "$STAGE5 mark ${tag}_start" || abort "start mark failed" || return 1
+  bssh "$MARK_CMD ${tag}_start" || abort "start mark failed" || return 1
   say "MARKED ${tag}_start; $WINDOW_S s with no board ssh"
   sleep "$WINDOW_S"
-  bssh "$STAGE5 mark ${tag}_end" || say "WINDOW_FAIL $tag: end mark failed"
+  bssh "$MARK_CMD ${tag}_end" || say "WINDOW_FAIL $tag: end mark failed"
   say "MARKED ${tag}_end"
   probe "$tag" || say "WINDOW_FAIL $tag: closing offset probe failed"
-  bssh "$STAGE6E arm-wait $pass $arm" \
+  bssh "$BOARD_ENV $STAGE6E arm-wait $pass $arm" \
     || { say "WINDOW_FAIL $tag: arm-wait failed"; abort "arm did not exit"; }
   say "WINDOW_END $tag"
 }
