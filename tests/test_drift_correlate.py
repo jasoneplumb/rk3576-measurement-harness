@@ -83,8 +83,11 @@ class Session:
     """Builds a synthetic evidence directory the script can read."""
 
     def __init__(self, root, power=None, starts=None, per_window=None,
-                 registered_diff=None, registered_u_repeat=None):
+                 registered_diff=None, registered_u_repeat=None,
+                 invalid=(), duplicates=None):
         self.root = Path(root)
+        self.invalid = set(invalid)
+        self.duplicates = duplicates or {}
         self.power = power or POWER
         self.starts = starts or STARTS
         # per_window: (arm, pass) -> dict of kwargs for residency()/stats()
@@ -108,14 +111,17 @@ class Session:
                                        in ('ge_4_0', 'ge_3_5', 'p100')
                                        if k in kw})
                 desc[f'{arm}_p{pass_n}'] = st
-                windows.append({
+                row = {
                     'arm': arm, 'pass': pass_n, 'window_s': 600.5,
                     'mean_power_w': power_w, 'u_w': 0.0017,
                     'packets': 15000, 'coverage': 0.9999,
                     'marks_monotonic_s': [self.starts[arm][pass_n - 1],
                                           self.starts[arm][pass_n - 1]
                                           + 600.5],
-                    'integrity': {'valid': True}})
+                    'integrity': {'valid': (arm, pass_n) not in self.invalid}}
+                windows.append(row)
+                for power_w2 in self.duplicates.get((arm, pass_n), ()):
+                    windows.append({**row, 'mean_power_w': power_w2})
                 run = self.root / 'runs' / f'p{pass_n}_{arm}'
                 run.mkdir(parents=True, exist_ok=True)
                 delta = residency(**kw)
@@ -182,6 +188,63 @@ class SelfCheckTest(unittest.TestCase):
         out = build(registered_u_repeat=0.099)
         self.assertFalse(out['self_check']['u_repeat_agrees'])
         self.assertFalse(out['self_check']['passes'])
+
+
+class WindowSelectionTest(unittest.TestCase):
+    """The study must use the windows the registered report used."""
+
+    def test_invalid_window_is_excluded_and_loses_its_pair(self):
+        out = build(invalid=[('B200', 2)])
+        self.assertNotIn('B200', out['pairs'])
+        self.assertEqual(out['self_check']['n_pairs'], 5)
+        self.assertIsNone(
+            out['self_check']['per_arm']['B200']['recomputed_d_power_w'])
+        self.assertFalse(out['self_check']['per_arm']['B200']['agrees'])
+        # Every covariate now has one fewer pair, and says so.
+        self.assertEqual(out['covariates']['irq_total_per_s']['n_pairs'], 5)
+        self.assertEqual(out['covariates']['irq_total_per_s']['n_windows'],
+                         11)
+
+    def test_duplicate_window_is_refused_not_silently_resolved(self):
+        with self.assertRaises(ValueError) as e:
+            build(duplicates={('A0', 1): (3.9,)})
+        self.assertIn('A0', str(e.exception))
+
+    def test_valid_windows_keeps_only_the_valid_rows(self):
+        report = {'windows': [
+            {'arm': 'A0', 'pass': 1, 'integrity': {'valid': True}},
+            {'arm': 'A0', 'pass': 2, 'integrity': {'valid': False}},
+            {'arm': 'I0', 'pass': 1}]}
+        kept = dc.valid_windows(report)
+        self.assertEqual([(w['arm'], w['pass']) for w in kept], [('A0', 1)])
+
+
+class RollupTest(unittest.TestCase):
+    """A candidate is retired only when everything it names was tested."""
+
+    def test_untestable_member_blocks_elimination(self):
+        self.assertEqual(dc.rollup(['ELIMINATED', 'UNTESTABLE']),
+                         'UNTESTABLE')
+        self.assertEqual(dc.rollup(['UNTESTABLE']), 'UNTESTABLE')
+        self.assertEqual(dc.rollup([]), 'UNTESTABLE')
+
+    def test_surviving_member_outranks_everything(self):
+        self.assertEqual(
+            dc.rollup(['ELIMINATED', 'UNTESTABLE', 'SURVIVES']), 'SURVIVES')
+
+    def test_all_eliminated_eliminates(self):
+        self.assertEqual(dc.rollup(['ELIMINATED', 'ELIMINATED']),
+                         'ELIMINATED')
+
+    def test_thermal_group_cannot_be_eliminated_by_its_proxy_alone(self):
+        """2 of 3 thermal covariates were never recorded, so even a proxy
+        that holds perfectly still must leave the candidate standing."""
+        out = build()   # synthetic session: the trip interrupt never fires
+        thermal = out['candidate_verdicts']['4_thermal']
+        self.assertEqual(out['covariates']['thermal_irq_per_s']['verdict'],
+                         'ELIMINATED')
+        self.assertEqual(thermal['verdict'], 'UNTESTABLE')
+        self.assertIn('untestable', thermal['note'])
 
 
 class CovariateVerdictTest(unittest.TestCase):

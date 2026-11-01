@@ -308,6 +308,29 @@ def tail_bounds(s1, s2, delta_power_w):
 
 # --- the study ------------------------------------------------------------
 
+def valid_windows(report):
+    """The report's windows that passed #60's registered integrity checks,
+    one per (arm, pass).
+
+    Upstream `fnb58_stage6_energy_analyze.aggregate()` restricts to valid
+    windows before computing `pass_diff_w`, so this study must too, or a
+    failed window would feed a covariate study the registered report never
+    used. A repeated (arm, pass) is an ambiguity this script refuses to
+    resolve silently: a re-run leaves two rows and only the operator knows
+    which is the measurement.
+    """
+    out = {}
+    for w in report["windows"]:
+        if not (w.get("integrity") or {}).get("valid"):
+            continue
+        key = (w["arm"], w["pass"])
+        if key in out:
+            raise ValueError(f"two valid windows for {key[0]} pass {key[1]}; "
+                             "the evidence is ambiguous, not averaged here")
+        out[key] = w
+    return list(out.values())
+
+
 def self_check(report, windows):
     """Reproduce the registered per-arm pass differences and u_repeat from
     the per-window mean powers. A mismatch means this script is wrong; the
@@ -373,6 +396,25 @@ def monotone_session_time(pairs):
     }
 
 
+def rollup(verdicts):
+    """One candidate's verdict from its covariates', in strict precedence.
+
+    A candidate is ELIMINATED only when **every** quantity it names was
+    testable and none varied. One untestable member is enough to block
+    elimination: untestable is not evidence of absence, and a candidate
+    whose direct quantities were never recorded must not be retired because
+    a proxy happened to hold still.
+    """
+    vs = set(verdicts)
+    if not vs:
+        return "UNTESTABLE"
+    if "SURVIVES" in vs:
+        return "SURVIVES"
+    if "UNTESTABLE" in vs:
+        return "UNTESTABLE"
+    return "ELIMINATED"
+
+
 def covariate_study(per_window, pairs, name):
     """One covariate against the power deltas, over the arms where both
     passes recorded it."""
@@ -426,7 +468,7 @@ def build(evidence, out_path):
     marks = jsonl(ev / "marks.jsonl")
 
     per_window = {}
-    for w in report["windows"]:
+    for w in valid_windows(report):
         key = (w["arm"], w["pass"])
         st = stats[f"{w['arm']}_p{w['pass']}"]
         delta = residency_delta(ev, w["arm"], w["pass"])
@@ -476,18 +518,13 @@ def build(evidence, out_path):
 
     verdicts = {}
     for group, members in CANDIDATES.items():
-        vs = [studies[m]["verdict"] for m in members]
         if group == "3_session_time":
             # The one candidate with a falsifiable structural prediction:
             # matched gaps moving opposite ways refute a monotone model.
             roll = ("ELIMINATED" if time_test["monotone_model_refuted"]
                     else "SURVIVES")
-        elif any(v == "SURVIVES" for v in vs):
-            roll = "SURVIVES"
-        elif all(v == "UNTESTABLE" for v in vs):
-            roll = "UNTESTABLE"
         else:
-            roll = "ELIMINATED"
+            roll = rollup([studies[m]["verdict"] for m in members])
         verdicts[group] = {
             "verdict": roll,
             "note": CANDIDATE_NOTES[group],
@@ -611,8 +648,13 @@ def main():
     p.add_argument("--evidence", required=True)
     p.add_argument("--out", required=True)
     a = p.parse_args()
-    show(build(a.evidence, a.out))
+    out = build(a.evidence, a.out)
+    show(out)
+    # A self-check failure means this script disagrees with the registered
+    # report, so its tables are not to be read. The registered report is
+    # never adjusted to agree with this one.
+    return 0 if out["self_check"]["passes"] else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
