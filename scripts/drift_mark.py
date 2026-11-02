@@ -14,10 +14,11 @@ then the snapshot's own duration, which P2b bounds at <= 1.0 s. Because the
 timestamps come first, that work falls inside the window at the start mark
 and outside it at the end mark, as registered.
 
-`iw` is not installed on this board and cannot be without root, so the
-registered "iw dev <if> link signal where available" is read from
-/proc/net/wireless instead: the same link quality and signal level, no root
-needed. It is descriptive only; P8 uses the byte counters.
+`iw` is not installed on this board, and is not installed for a measured
+session (that would add a package to the device under test), so the registered
+"iw dev <if> link signal where available" is read from /proc/net/wireless
+instead: the same link quality and signal level, with no extra package. It is
+descriptive only; P8 uses the byte counters.
 
 An interface is recorded only when all four of its counters read as
 integers, so the analyzer never subtracts a missing counter.
