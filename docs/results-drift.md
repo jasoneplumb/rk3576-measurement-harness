@@ -303,11 +303,18 @@ What the table shows:
      the board between 22:15:31Z and 22:16:00Z. The registration requires no ssh
      inside a window. The session driver issued none; this was operator error,
      recorded in `deviations.txt` at 22:16:09Z, before any analysis.
-   - **Location.** The board's login record is unavailable without root. The
-     power trace's largest single-second peak in that span is 5.027 W at 22:15:42Z
-     (host time), above every #60 per-window maximum. The window's network
-     counters independently show about double the usual in-window traffic
-     (12,390 / 11,468 B). Consistent with a login at 22:15:42Z — not proof of it.
+   - **Location — exact.** The board's sshd journal, read with `sudo`, records
+     the login accepted at **22:15:42.341Z** and its session closed at
+     **22:15:42.511Z** — 170 ms. Two independent signals agree with it: the power
+     trace's largest single-second peak in that span (5.027 W at 22:15:42Z, host
+     time, above every #60 per-window maximum), and the window's network
+     counters, at about double the usual in-window traffic (12,390 / 11,468 B).
+   - **It is the only one.** The same journal, checked against all 24 windows'
+     marks, shows **exactly one** login strictly inside any window — this one.
+     The session driver issued none, which is now confirmed by the board's own
+     record rather than inferred from the driver's design. (An earlier version
+     of this document said the login record was unavailable without root. It
+     was readable with `sudo` all along; see disclosure 9.)
    - **Bounded effect.** About 0.2 J over a 240.6 s window, i.e. ~1 mW on that
      window's mean, ~0.5 mW on block 3's `d_b`.
    - **No registered statistic depends on it.** Block 3's C1000 pair is 6.3 mW;
@@ -338,9 +345,13 @@ What the table shows:
    - **Effect.** It is a measured quantity, not a threshold. The summed budget is
      9.5 mW against the estimated ~8 mW, and it is the smallest floor term.
 
-4. **`iw` is not installed and cannot be without root.** The registered
-   "`iw dev <if> link` signal where available" was read from `/proc/net/wireless`
-   instead. It is descriptive only; P8 uses the byte counters.
+4. **`iw` is not installed.** It was not installed for this session: doing so
+   would have added a package to the device under test mid-protocol. The
+   registered "`iw dev <if> link` signal where available" was read from
+   `/proc/net/wireless` instead — the same link quality and signal level. It is
+   descriptive only; P8 uses the byte counters. (An earlier version said `iw`
+   could not be installed without root. That reason was wrong; see
+   disclosure 9.)
 
 5. **A registered tooling smoke ran before the session** — not data, disclosed in
    full in #72. It was one 240 s window, passed all ten checks, and forced no
@@ -360,6 +371,27 @@ What the table shows:
 8. **The ES8388 enumerated as card 1** this boot; every script resolves it by
    name.
 
+9. **The registration's statement that "no sudo is available on this board" was
+   wrong, and this document repeated it.** The board has had passwordless
+   `sudo` since #41 (`radxa` is in the `sudo` group), and #41 used it to pin the
+   DDR clock and set the A72 governor to `performance`, with every change saved
+   and restored. The false premise sits in two places in
+   `docs/preregistration-drift.md` (the governors line under "Device under test"
+   and the coverage line "Governor control: NOT available"). That file is
+   registered and is not edited; it is corrected here instead.
+   - **It changes no verdict.** The statement is a premise about the device, not
+     a registered rule. The protocol registered an observational design and
+     evaluated no manipulation either way, so every prediction, the floor and
+     `floor_lowered: no` stand exactly as computed.
+   - **What it did change: three statements here, now corrected.** Coverage said
+     governor control was "NOT available"; disclosure 4 gave a false reason for
+     not using `iw`; and deviation 1 said the login record needed root, which
+     led to the location being estimated rather than read. The record is now
+     read, in deviation 1.
+   - **What it means for the next step.** The registered "root-enabled session
+     that controls the A72 governor" needs no new access. It runs on this board
+     as configured.
+
 ## Coverage — NOT measured
 
 - **Boundary 1 (inference-only energy): NOT measured. Boundary 2 (subsystem
@@ -367,7 +399,10 @@ What the table shows:
   DDR, the card or anything else.
 - **Causation: NOT established, by construction.** No candidate was manipulated.
   The governor is nominated; controlling it is the registered next step.
-- **Governor control: NOT available** (no root on this board).
+- **Governor control: NOT exercised** — this protocol registered an
+  observational design and manipulated nothing. It was **available**: the board
+  has passwordless `sudo` (disclosure 9), which #41 used to pin the DDR clock
+  and set the A72 governor.
 - **Per-inference energy: NOT measured.** Every figure is average power ×
   duration.
 - **Instrument calibration** is NOT characterized (manufacturer spec only).
