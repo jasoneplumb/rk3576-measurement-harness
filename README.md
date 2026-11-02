@@ -55,7 +55,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [Stage 6 duty-cycled energy](docs/results-kws-stage6-energy.md) ·
 [session drift pre-registration](docs/preregistration-drift.md) ·
 [session drift at the block timescale](docs/results-drift.md) ·
-[A72 governor-pin pre-registration (draft)](docs/preregistration-governor-pin.md) ·
+[A72 governor-pin pre-registration](docs/preregistration-governor-pin.md) ·
 project conventions and acceptance gates in [CLAUDE.md](CLAUDE.md).
 
 ## Host Phase A: run on x86_64 Linux with Docker or Podman

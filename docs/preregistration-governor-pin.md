@@ -1,9 +1,10 @@
 # Pre-registration: does pinning the A72 governor remove A0's block-timescale wander? (issue #67)
 
-**DRAFT — not registered, awaiting owner adjudication.** Nothing here binds
-any run until this file is merged. Once merged, the rules are fixed; a change
-would need a new, committed addendum. A result outside a prediction is a
-finding, never a cue to adjust the protocol. A failed window is recorded as
+Registered on owner adjudication (2026-11-01) and merged before any measured
+window. The owner also confirmed that the two-arm floor follow-up is **not**
+folded into this session (alternative 1 below stays rejected for this step).
+The rules here are fixed; a change would need a new, committed addendum. A
+result outside a prediction is a finding, never a cue to adjust the protocol. A failed window is recorded as
 failed; the one registered re-run exception is in "Re-run policy" below.
 
 ## Question and scope
@@ -252,9 +253,22 @@ Nothing in it may change after the first window.**
   `save`, `set <governor>`, `restore` and `journal <from> <to>`, as specified
   under "The manipulation";
 - one new extension point in `scripts/fnb58_stage6_session.sh`, `GOV_CMD`.
-  When set, it runs step 0 with the condition parsed from a
-  `<pass>:<arm>:<condition>` spec. Unset, the driver reproduces #60 and #67
-  exactly;
+  Unset, the driver reproduces #60 and #67 exactly: two-field
+  `<pass>:<arm>` specs, tags `${TAG_PREFIX}<pass>_<arm>`. **When set,** the
+  parsing changes as follows:
+  - every spec must have exactly three colon-separated fields,
+    `<pass>:<arm>:<condition>` (for example `b1_w1:A0:OD`), and any other
+    shape is refused before `SESSION_START`;
+  - the **first** field is the pass, the **second** the arm, the **third**
+    the condition. The driver's existing `${spec%%:*}` / `${spec##*:}`
+    split is not used, because it would bind the arm to the last field;
+  - the board commands (`arm-start`, `arm-wait`, `arm-stop`) receive the
+    **arm** (`A0`), never the condition;
+  - the tag is `${TAG_PREFIX}<pass>_<condition>`, which gives the
+    registered `gov_b<block>_w<position>_<condition>`;
+  - the condition maps to the governor written at step 0: `OD` →
+    `ondemand`, `PF` → `performance`. Any other condition is refused
+    before `SESSION_START`;
 - the driver's host-side `trap` that calls `restore` on any exit.
 
 **Definitions:**
