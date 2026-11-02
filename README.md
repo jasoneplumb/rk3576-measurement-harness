@@ -53,6 +53,8 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [FNB58 automated whole-device energy](docs/results-fnb58-energy.md) ·
 [Stage 6 duty-cycled energy pre-registration](docs/preregistration-kws-stage6-energy.md) ·
 [Stage 6 duty-cycled energy](docs/results-kws-stage6-energy.md) ·
+[session drift pre-registration](docs/preregistration-drift.md) ·
+[session drift at the block timescale](docs/results-drift.md) ·
 project conventions and acceptance gates in [CLAUDE.md](CLAUDE.md).
 
 ## Host Phase A: run on x86_64 Linux with Docker or Podman
