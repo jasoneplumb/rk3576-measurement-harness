@@ -50,9 +50,31 @@ STAGE6E=scripts/kws_stage6_energy_board.sh
 # drift_b<block>_w<position>_<arm>:
 #   run $(for b in 1 2 3 4 5 6; do printf 'b%s_w1:A0 b%s_w2:C1000 \
 #     b%s_w3:C1000 b%s_w4:A0 ' $b $b $b $b; done)
+#
+# One more extension point for #67's governor-pin session
+# (docs/preregistration-governor-pin.md, #75): GOV_CMD, the board-side
+# governor command. Unset, nothing below changes. Set, e.g.
+#   GOV_CMD='GOV_STATE=results_board_kws_gov scripts/governor_pin_board.sh'
+#   TAG_PREFIX=gov_ EVID=results_board_kws_gov ...
+# then, as registered:
+#   - every spec is exactly <pass>:<arm>:<condition>, condition OD or PF, and
+#     any other shape is refused before SESSION_START, with no board contact;
+#   - the fields are taken positionally (the two-field split below would
+#     bind the arm to the condition); the arm alone reaches arm-start,
+#     arm-wait and arm-stop; the tag is ${TAG_PREFIX}<pass>_<condition>;
+#   - before the first window: `sudo-check`, then `save`, with `restore`
+#     trapped on any exit of this script, success, abort or interrupt;
+#   - step 0 of every window, OD after OD included: `set ondemand|performance`
+#     with read-back, before the offset probe and the arm launch. A failed
+#     set aborts the window before launch (a launch reason).
+# The registered schedule, odd blocks OD PF PF OD and even blocks PF OD OD PF:
+#   run $(for b in 1 2 3 4 5 6; do if [ $((b % 2)) = 1 ]; then o='OD PF PF OD';
+#     else o='PF OD OD PF'; fi; p=1; for c in $o; do printf 'b%s_w%s:A0:%s ' \
+#     $b $p $c; p=$((p + 1)); done; done)
 TAG_PREFIX=${TAG_PREFIX:-s6e_p}
 MARK_CMD=${MARK_CMD:-scripts/kws_stage5_board.sh mark}
 BOARD_ENV=${BOARD_ENV:-}
+GOV_CMD=${GOV_CMD:-}
 
 say() { echo "$(date -u +%FT%TZ) $*"; }
 bssh() { ssh -o BatchMode=yes "$BOARD" "cd $BOARD_DIR && $*"; }
@@ -70,9 +92,43 @@ abort() {         # $1: reason — never leave a launched arm running
   return 1
 }
 
-one() {           # $1: pass, $2: arm
-  pass=$1; arm=$2; tag="${TAG_PREFIX}${pass}_${arm}"
+governor() {      # OD | PF -> the governor step 0 writes
+  case "$1" in OD) echo ondemand ;; PF) echo performance ;; *) return 1 ;; esac
+}
+
+check_specs() {   # GOV_CMD set: every spec <pass>:<arm>:<OD|PF>, nothing else
+  for spec in "$@"; do
+    rest=${spec#*:}
+    case "$spec" in *:*:*) ;; *) echo "bad spec '$spec': GOV_CMD needs <pass>:<arm>:<condition>" >&2; return 1 ;; esac
+    case "$rest" in *:*:*) echo "bad spec '$spec': more than three fields" >&2; return 1 ;; esac
+    [ -n "${spec%%:*}" ] && [ -n "${rest%%:*}" ] \
+      || { echo "bad spec '$spec': empty field" >&2; return 1; }
+    governor "${spec##*:}" > /dev/null \
+      || { echo "bad spec '$spec': condition must be OD or PF" >&2; return 1; }
+  done
+}
+
+gov_setup() {     # before the first window; restore is trapped from here on
+  trap 'gov_restore' EXIT
+  trap 'exit 130' INT TERM
+  bssh "$GOV_CMD sudo-check" || { say "SESSION_ABORT: sudo-check failed"; exit 1; }
+  bssh "$GOV_CMD save" || { say "SESSION_ABORT: save failed"; exit 1; }
+}
+
+gov_restore() {
+  if bssh "$GOV_CMD restore"; then say "GOVERNOR_RESTORED"
+  else say "GOVERNOR_RESTORE_FAILED: restore policy4 by hand"; fi
+}
+
+one() {           # $1: pass, $2: arm, $3: condition (GOV_CMD set only)
+  pass=$1; arm=$2; cond=${3:-}
+  if [ -n "$GOV_CMD" ]; then tag="${TAG_PREFIX}${pass}_${cond}"
+  else tag="${TAG_PREFIX}${pass}_${arm}"; fi
   say "WINDOW_BEGIN $tag"
+  if [ -n "$GOV_CMD" ]; then
+    bssh "$GOV_CMD set $(governor "$cond")" \
+      || { say "WINDOW_ABORT $tag: governor set failed"; return 1; }
+  fi
   probe "$tag" || { say "WINDOW_ABORT $tag: offset probe failed"; return 1; }
   bssh "$BOARD_ENV $STAGE6E arm-start $pass $arm" \
     || { say "WINDOW_ABORT $tag: arm-start failed"; return 1; }
@@ -93,16 +149,29 @@ case "${1:-}" in
   run)
     shift
     [ -n "${1:-}" ] || { echo "run needs <pass>:<arm> ..." >&2; exit 2; }
+    if [ -n "$GOV_CMD" ]; then
+      check_specs "$@" || exit 2
+      gov_setup
+    fi
     say "SESSION_START board $BOARD windows $* settle $SETTLE_S window $WINDOW_S"
     for spec in "$@"; do
-      one "${spec%%:*}" "${spec##*:}" || say "WINDOW_SKIPPED $spec"
+      if [ -n "$GOV_CMD" ]; then
+        rest=${spec#*:}
+        one "${spec%%:*}" "${rest%%:*}" "${spec##*:}" || say "WINDOW_SKIPPED $spec"
+      else
+        one "${spec%%:*}" "${spec##*:}" || say "WINDOW_SKIPPED $spec"
+      fi
       sleep "$GAP_S"
     done
     say "SESSION_END"
     ;;
   one)
     [ -n "${3:-}" ] || { echo "one needs <pass> <arm>" >&2; exit 2; }
-    one "$2" "$3"
+    if [ -n "$GOV_CMD" ]; then
+      check_specs "$2:$3:${4:-}" || exit 2
+      gov_setup
+    fi
+    one "$2" "$3" "${4:-}"
     ;;
-  *) echo "usage: $0 run <pass>:<arm> [...] | one <pass> <arm>" >&2; exit 2 ;;
+  *) echo "usage: $0 run <pass>:<arm>[:<condition>] [...] | one <pass> <arm> [<condition>]" >&2; exit 2 ;;
 esac
