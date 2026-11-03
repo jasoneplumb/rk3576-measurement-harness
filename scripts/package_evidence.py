@@ -41,7 +41,8 @@ def git_state():
 def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('dirs', nargs='*', help='results directories verified with '
-                    'recompute_summary (default: results results_repeat)')
+                    'recompute_summary (default: results results_repeat only when no '
+                    '--unverified/--extra is given; with them, name every directory explicitly)')
     ap.add_argument('--unverified', action='append', default=[], metavar='DIR',
                     help='directory packaged recursively WITHOUT recompute_summary '
                          '(layout it cannot check); recorded as such in the manifest')
@@ -65,6 +66,9 @@ def main(argv=None):
     results_dirs = [d for d in results_dirs if (src / d).is_dir()]
     unverified = [Path(d) for d in args.unverified]
     extras = [Path(e) for e in args.extra]
+    for p in unverified + extras:
+        if p.is_absolute() or '..' in p.parts:
+            raise SystemExit(f'FAIL: path must be relative to --source-root: {p}')
     for d in unverified:
         if not (src / d).is_dir():
             raise SystemExit(f'FAIL: --unverified directory not found: {d}')
