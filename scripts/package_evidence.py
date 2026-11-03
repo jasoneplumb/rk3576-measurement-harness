@@ -66,7 +66,7 @@ def main(argv=None):
     results_dirs = [d for d in results_dirs if (src / d).is_dir()]
     unverified = [Path(d) for d in args.unverified]
     extras = [Path(e) for e in args.extra]
-    for p in unverified + extras:
+    for p in [Path(d) for d in args.dirs] + unverified + extras:
         if p.is_absolute() or '..' in p.parts:
             raise SystemExit(f'FAIL: path must be relative to --source-root: {p}')
     for d in unverified:

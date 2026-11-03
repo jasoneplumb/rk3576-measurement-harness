@@ -83,11 +83,17 @@ class TestPackageEvidence(unittest.TestCase):
 
     def test_paths_outside_source_root_fail_cleanly(self):
         for flag, val in [('--extra', str(self.src / 'analysis.json')),
-                          ('--unverified', '../src/raw')]:
+                          ('--unverified', '../src/raw'),
+                          ('--extra', '../src/analysis.json')]:
             with self.assertRaises(SystemExit):
                 package_evidence.main(['verified', flag, val,
                                        '--source-root', str(self.src),
                                        '--out-dir', str(self.out)])
+
+        with self.assertRaises(SystemExit):
+            package_evidence.main([str(self.src / 'verified'),
+                                   '--source-root', str(self.src),
+                                   '--out-dir', str(self.out)])
 
 
 if __name__ == '__main__':
