@@ -63,6 +63,10 @@ def main(argv=None):
     explicit = bool(args.unverified or args.extra)
     results_dirs = [Path(d) for d in (args.dirs or ([] if explicit
                                                     else ['results', 'results_repeat']))]
+    if explicit:
+        for d in results_dirs:
+            if not (src / d).is_dir():
+                raise SystemExit(f'FAIL: results directory not found: {d}')
     results_dirs = [d for d in results_dirs if (src / d).is_dir()]
     unverified = [Path(d) for d in args.unverified]
     extras = [Path(e) for e in args.extra]
@@ -90,7 +94,14 @@ def main(argv=None):
     for d in results_dirs:
         files += sorted((src / d).glob('*'))
     for d in unverified:
-        files += sorted(f for f in (src / d).rglob('*') if f.is_file())
+        found = sorted((src / d).rglob('*'))
+        links = [f for f in found if f.is_symlink()]
+        if links:
+            raise SystemExit(f'FAIL: symlink in --unverified tree: {links[0]}')
+        files += [f for f in found if f.is_file()]
+    for e in extras:
+        if (src / e).is_symlink():
+            raise SystemExit(f'FAIL: --extra is a symlink: {e}')
     files += [src / e for e in extras]
     if not args.no_default_extras:
         for extra in ['artifacts/model_manifest.json',

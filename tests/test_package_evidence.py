@@ -95,6 +95,19 @@ class TestPackageEvidence(unittest.TestCase):
                                    '--source-root', str(self.src),
                                    '--out-dir', str(self.out)])
 
+    def test_missing_positional_dir_fails_in_explicit_mode(self):
+        with self.assertRaises(SystemExit):
+            package_evidence.main(['verified', 'verifed_typo', '--extra', 'analysis.json',
+                                   '--source-root', str(self.src),
+                                   '--out-dir', str(self.out)])
+
+    def test_symlink_in_unverified_tree_fails(self):
+        (self.src / 'raw' / 'link').symlink_to(self.src / 'analysis.json')
+        with self.assertRaises(SystemExit):
+            package_evidence.main(['verified', '--unverified', 'raw',
+                                   '--source-root', str(self.src),
+                                   '--out-dir', str(self.out)])
+
 
 if __name__ == '__main__':
     unittest.main()
