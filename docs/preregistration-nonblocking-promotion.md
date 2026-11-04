@@ -1,8 +1,7 @@
 # Pre-registration: schema promotion with a non-blocking backend (issues #48, #15)
 
-**DRAFT — not registered, awaiting owner adjudication.** Nothing here binds any
-run until this file is merged. Once merged, the rules are fixed; a change would
-need a new, committed addendum. A result outside a prediction is a finding,
+Registered on owner adjudication (2026-11-04) and merged before any run. The
+rules here are fixed; a change would need a new, committed addendum. A result outside a prediction is a finding,
 never a cue to adjust the protocol.
 
 ## Question and scope
