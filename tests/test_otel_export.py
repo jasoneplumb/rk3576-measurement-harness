@@ -67,13 +67,18 @@ class Export(unittest.TestCase):
 
     def test_resource_carries_the_run_provenance(self):
         prov = {'container_image': 'rkbase:latest', 'wav_sha256': 'c' * 64, 'stream_wav_sha256': 'd' * 64,
-                'params_sha256': 'e' * 64, 'capture_binary_sha256': 'f' * 64, 'script_sha256': '1' * 64}
+                'params_sha256': 'e' * 64, 'capture_binary_sha256': 'f' * 64, 'script_sha256': '1' * 64,
+                'frames_sha256': '2' * 64, 'events_sha256': '3' * 64, 'capture_pcm_sha256': '4' * 64}
         _, _, otlp = self.export(meta_over=prov)
         res = {a['key']: a['value'] for a in otlp['resourceSpans'][0]['resource']['attributes']}
         for k, v in prov.items():
             self.assertEqual(res[f'harness.{k}'], {'stringValue': v}, k)
         for k in ('git_commit', 'git_dirty', 'model_sha256', 'windows_sha256'):
             self.assertIn(f'harness.{k}', res)
+        lib = {'path': '/usr/lib/librknnrt.so', 'sha256': '5' * 64}
+        _, _, otlp = self.export(meta_over={'runtime_library': lib})
+        res = {a['key']: a['value'] for a in otlp['resourceSpans'][0]['resource']['attributes']}
+        self.assertEqual(json.loads(res['harness.runtime_library']['stringValue']), lib)   # JSON, not repr
 
     def test_epoch_times_are_monotonic_plus_the_declared_offset(self):
         meta, rows, otlp = self.export()

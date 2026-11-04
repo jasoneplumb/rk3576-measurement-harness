@@ -57,8 +57,9 @@ ID_FIELDS = ('traceId', 'spanId', 'parentSpanId')
 # the run's provenance, copied onto the trace resource: commit + dirty flag, container image,
 # runtime, and every recorded input/output/tool SHA256 (CLAUDE.md's provenance rule)
 RESOURCE_KEYS = ('git_commit', 'git_dirty', 'container_image', 'backend', 'runtime', 'runtime_version',
-                 'model_sha256', 'wav_sha256', 'stream_wav_sha256', 'params_sha256', 'capture_binary_sha256',
-                 'script_sha256', 'windows_sha256', 'mode', 'source', 'stream', 'burst_ms')
+                 'runtime_library', 'model_sha256', 'wav_sha256', 'stream_wav_sha256', 'params_sha256',
+                 'capture_binary_sha256', 'script_sha256', 'windows_sha256', 'frames_sha256', 'events_sha256',
+                 'capture_pcm_sha256', 'mode', 'source', 'stream', 'burst_ms')
 
 
 class ExportError(RuntimeError):
@@ -104,6 +105,8 @@ def _kv(key, value):
         v = AnyValue(int_value=value)
     elif isinstance(value, float):
         v = AnyValue(double_value=value)
+    elif isinstance(value, (dict, list)):
+        v = AnyValue(string_value=json.dumps(value, sort_keys=True))    # e.g. runtime_library {path, sha256}
     else:
         v = AnyValue(string_value=str(value))
     return KeyValue(key=key, value=v)
