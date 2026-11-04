@@ -17,6 +17,10 @@ The pieces of the designed interface that the harness implements today:
   separately; a value the runtime does not report is unknown, never assumed.
 - request states: created -> prepared -> submitted -> completed -> collected,
   with error and cancelled terminal.
+- submission: blocking (submit, wait and collect are one call) or
+  non-blocking (#48: the handoff returns before completion, which is
+  observed separately); non-blocking rows add t_submit_return_ns and
+  t_collected_ns, all in the engine namespace.
 - conformance: check_run_dir() validates an engine run directory's
   run.json / requests.jsonl / analysis.json and the timing semantics of its
   rows. Stdlib only, so it runs anywhere the artifacts are.
@@ -71,12 +75,16 @@ class CrossDomainError(ValueError):
     """Arithmetic between timestamps from different clock namespaces."""
 
 
-def engine_clock():
-    """The engine namespace's declaration, as recorded in run.json."""
+NONBLOCKING_FIELDS = ('t_submit_return_ns', 't_collected_ns')   # non-blocking boundaries (#48)
+
+
+def engine_clock(extra_fields=()):
+    """The engine namespace's declaration, as recorded in run.json. extra_fields:
+    further engine-namespace fields a run carries (non-blocking: NONBLOCKING_FIELDS)."""
     info = time.get_clock_info('perf_counter')
     return {'namespace': 'engine', 'source': 'time.perf_counter_ns', 'implementation': info.implementation,
             'monotonic': info.monotonic, 'resolution_s': info.resolution, 'unit': 'ns', 'sync': 'reference',
-            'fields': ['t_submit_ns', 't_complete_ns']}
+            'fields': ['t_submit_ns', 't_complete_ns', *extra_fields]}
 
 
 @dataclass(frozen=True)
@@ -177,6 +185,8 @@ def check_rows(rows, run):
             out.append(f'{tag}: t_complete_ns < t_submit_ns')
         elif not math.isclose(r['latency_us'], (t1 - t0) / 1000, abs_tol=LATENCY_ATOL_US):
             out.append(f'{tag}: latency_us {r["latency_us"]} != (t_complete - t_submit)/1000')
+        if cfg.get('submission') == 'nonblocking':
+            out += [f'{tag}: {m}' for m in nonblocking_boundary_problems(r)]
         for k in r:
             if timestamp_like(k) and k not in declared:
                 out.append(f'{tag}: timestamp field {k} not declared in run.json clocks')
@@ -195,6 +205,24 @@ def check_rows(rows, run):
             ctxs = sorted(c for a, r_, c in seen if (a, r_) == (arm, rep))
             if arm in masks and len(ctxs) != len(masks[arm]):
                 out.append(f'{arm} repeat {rep}: {len(ctxs)} contexts, {len(masks[arm])} requested')
+    return out
+
+
+def nonblocking_boundary_problems(r):
+    """A non-blocking row's event boundaries (#48), all engine-namespace integer
+    ns: the handoff returns no earlier than it starts, and the output is
+    collected no earlier than completion was observed. Completion may precede
+    the handoff's return (the callback can run first), so that order is free."""
+    missing = [k for k in NONBLOCKING_FIELDS if k not in r]
+    if missing:
+        return [f'non-blocking row missing {missing}']
+    if not all(isinstance(r[k], int) for k in NONBLOCKING_FIELDS):
+        return ['non-blocking boundaries must be integer ns']
+    out = []
+    if isinstance(r['t_submit_ns'], int) and r['t_submit_return_ns'] < r['t_submit_ns']:
+        out.append('t_submit_return_ns < t_submit_ns')
+    if isinstance(r['t_complete_ns'], int) and r['t_collected_ns'] < r['t_complete_ns']:
+        out.append('t_collected_ns < t_complete_ns')
     return out
 
 
@@ -243,8 +271,7 @@ def check_run_dir(d, reanalyze=None):
 # --- schema promotion (#15) --------------------------------------------------------
 
 BACKENDS = ('rknn', 'ort')
-BLOCKING_MODES = ('threads', 'processes')     # per request, both block in submit..collect
-NONBLOCKING_MODES = ()                        # v0.1 implements none (RKNN async_mode is #21)
+SUBMISSIONS = ('blocking', 'nonblocking')    # configuration.submission; runs before #48 are blocking
 
 
 def promotion(dirs, reanalyze=None):
@@ -258,8 +285,10 @@ def promotion(dirs, reanalyze=None):
       2 cross-domain arithmetic prevented by metadata: field ownership is
         disjoint across namespaces in every run, and a context-scoped
         backend clock is declared per context;
-      3 event boundaries survive blocking and non-blocking submission: each
-        kind of submission is present and conforms;
+      3 event boundaries survive blocking and non-blocking submission: at
+        least one conforming run of each kind (configuration.submission;
+        a non-blocking run's rows carry its extra boundaries, checked by
+        check_rows);
       4 the conformance suite validates both backends' artifacts."""
     runs = []
     for d in dirs:
@@ -267,7 +296,8 @@ def promotion(dirs, reanalyze=None):
         rows = [json.loads(line) for line in (Path(d) / 'requests.jsonl').read_text().splitlines() if line.strip()]
         cfg = run.get('configuration', {})
         runs.append({'dir': str(d), 'run': run, 'rows': rows, 'backend': cfg.get('backend', 'rknn'),
-                     'mode': cfg.get('execution_mode', 'threads'), 'problems': check_run_dir(d, reanalyze)})
+                     'mode': cfg.get('execution_mode', 'threads'), 'submission': cfg.get('submission', 'blocking'),
+                     'problems': check_run_dir(d, reanalyze)})
     backends = {r['backend'] for r in runs}
 
     def item1():
@@ -302,13 +332,16 @@ def promotion(dirs, reanalyze=None):
                    for v in detail.values()), detail
 
     def item3():
-        modes = {b: sorted({r['mode'] for r in runs if r['backend'] == b}) for b in sorted(backends)}
-        blocking = any(m in BLOCKING_MODES for ms in modes.values() for m in ms)
-        nonblocking = any(m in NONBLOCKING_MODES for ms in modes.values() for m in ms)
-        return blocking and nonblocking, {'modes_by_backend': modes, 'blocking_present': blocking,
-                                          'nonblocking_present': nonblocking,
-                                          'note': 'v0.1 implements no non-blocking submission '
-                                                  '(RKNN async_mode is #21; ORT run_async is unused)'}
+        kinds = {b: sorted({f"{r['mode']}/{r['submission']}" for r in runs if r['backend'] == b})
+                 for b in sorted(backends)}
+        present = {s: any(r['submission'] == s for r in runs) for s in SUBMISSIONS}
+        conforming = {s: any(r['submission'] == s and not r['problems'] for r in runs) for s in SUBMISSIONS}
+        return all(conforming.values()), {'modes_by_backend': kinds,
+                                          'blocking_present': present['blocking'],
+                                          'nonblocking_present': present['nonblocking'],
+                                          'conforming': conforming,
+                                          'note': 'non-blocking: ORT run_async (#48); RKNN async_mode is '
+                                                  'unexplored (#21)'}
 
     def item4():
         detail = {r['dir']: r['problems'] for r in runs}
@@ -323,7 +356,8 @@ def promotion(dirs, reanalyze=None):
         ok, detail = fn()
         items[name] = {'pass': bool(ok), 'detail': detail}
     return {'items': items, 'promote': all(v['pass'] for v in items.values()),
-            'runs': [{'dir': r['dir'], 'backend': r['backend'], 'mode': r['mode'], **declarations(r['run'], r['rows'])}
+            'runs': [{'dir': r['dir'], 'backend': r['backend'], 'mode': r['mode'], 'submission': r['submission'],
+                      **declarations(r['run'], r['rows'])}
                      for r in runs]}
 
 

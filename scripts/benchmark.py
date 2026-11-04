@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import platform
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -170,13 +171,32 @@ class Placement:
                 **{key:read_int(path) for key,path in self.devfreq.items()}}
 
 
+ORT_NONBLOCKING_INTRA_OP_THREADS=2   # RunAsync refuses an intra-op pool with no thread beyond the caller
+
+
+class AsyncRequest:
+    """One non-blocking request in flight (#48). The runtime's completion callback
+    stamps t_complete_ns first, in the engine namespace, then publishes the outputs
+    or the error and sets done. Nothing here is a device event."""
+    def __init__(self):
+        self.done=threading.Event(); self.t_complete_ns=None; self.outputs=None; self.error=None
+    def _complete(self,outputs,user_data,err):
+        self.t_complete_ns=time.perf_counter_ns()      # completion observed: first thing in the callback
+        self.error=err or None; self.outputs=outputs; self.done.set()
+
+
 class OrtBackend:
-    def __init__(self,path,profile_prefix=None):
+    def __init__(self,path,profile_prefix=None,nonblocking=False):
         """profile_prefix (optional): enable ORT's profiler, which timestamps every
-        session.run in its own clock (us since this session's profiling start)."""
+        session.run in its own clock (us since this session's profiling start).
+        nonblocking (#48): enable submit() via session.run_async. ORT 1.19.2 refuses
+        RunAsync with intra_op_num_threads=1, so a non-blocking context runs with
+        ORT_NONBLOCKING_INTRA_OP_THREADS, recorded as a negotiated capability."""
         import onnxruntime as ort
         self.runtime='onnxruntime'; self.runtime_version=ort.__version__
-        o=ort.SessionOptions(); o.intra_op_num_threads=1; o.inter_op_num_threads=1
+        self.nonblocking=bool(nonblocking)
+        self.intra_op_threads=ORT_NONBLOCKING_INTRA_OP_THREADS if self.nonblocking else 1
+        o=ort.SessionOptions(); o.intra_op_num_threads=self.intra_op_threads; o.inter_op_num_threads=1
         o.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         if profile_prefix:
             o.enable_profiling=True; o.profile_file_prefix=str(profile_prefix)
@@ -190,12 +210,25 @@ class OrtBackend:
     def infer_all(self,x):
         """Every output, in the session's order, with name and shape (engine.OutputTensor)."""
         return outputs_from(self.session.run(None, {self.input_name:x}), self.output_names)
+    def submit(self,x):
+        """Non-blocking submission (#48): hands one request to session.run_async and
+        returns its AsyncRequest at once; completion arrives on an ORT pool thread."""
+        if not self.nonblocking:
+            raise RuntimeError('submit() needs OrtBackend(nonblocking=True)')
+        req=AsyncRequest()
+        self.session.run_async(None,{self.input_name:x},req._complete,None)
+        return req
     def capabilities(self,core_mask=None,timestamps=False):
         """Negotiation record (engine.capability): an NPU core mask is rejected (the CPU EP
-        has none); intra-op threads are fixed at 1; backend timestamps come from ORT's
-        profiler when enabled."""
+        has none); intra-op threads are 1 (2 when non-blocking: RunAsync needs a pool thread);
+        submission is session.run or run_async; backend timestamps come from ORT's profiler
+        when enabled."""
         return [capability('core_mask',core_mask,None,'not applicable to the ORT CPU EP'),
-                capability('intra_op_threads',1,1),
+                capability('intra_op_threads',self.intra_op_threads,self.intra_op_threads,
+                           'RunAsync requires an intra-op pool thread beyond the caller (ORT 1.19.2)'
+                           if self.nonblocking else None),
+                capability('submission','nonblocking' if self.nonblocking else 'blocking',
+                           'run_async' if self.nonblocking else 'session.run'),
                 capability('backend_timestamps',True if timestamps else None,
                            'ort_profiler' if self.profiling else None)]
     def profile_events(self):
@@ -256,6 +289,8 @@ class RknnBackend:
         is unknowable (silent substitution, G0); RKNNLite exposes no request timestamps."""
         return [capability('core_mask',core_mask,UNKNOWN,'runtime substitutes silently; accepted mask '
                            'not queryable (G0)'),
+                capability('submission','blocking','inference',
+                           'non-blocking (init_runtime async_mode) is unexplored: #21'),
                 capability('backend_timestamps',True if timestamps else None,None,
                            'RKNNLite exposes no request timestamps')]
     def close(self): self.rt.release()

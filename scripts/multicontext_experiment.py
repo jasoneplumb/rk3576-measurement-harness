@@ -27,6 +27,11 @@ Execution modes (#25), recorded as configuration.execution_mode:
   #18 engine). Each process writes a requests.jsonl shard; the parent merges
   them into the same requests.jsonl, so analysis is mode-agnostic. All
   processes' perf_counter_ns must be CLOCK_MONOTONIC (one host namespace).
+Submission (#48), recorded as configuration.submission, orthogonal to the
+execution mode: blocking (default; submit, wait and collect are one call) or
+--nonblocking (ORT only: session.run_async, one request in flight per
+context, completion observed in the runtime's callback; RKNN async_mode is
+#21). Every request walks engine.advance's states in run_one().
 --cpus pins this process (and every worker it starts) before any context
 loads, verified via Cpus_allowed_list. --record-placement (#44) reads each
 worker's CPU and the CPU/DDR/NPU frequencies just before and just after every
@@ -66,21 +71,64 @@ AA_PAIRS = {'arm2_vs_arm1': ('arm2_core1', 'arm1_core0'), 'arm4_vs_arm1': ('arm4
             'arm5_vs_arm3': ('arm5_core0_core0_control', 'arm3_core0_core1')}
 
 
+COMPLETION_TIMEOUT_S = 60                         # a request that never completes fails the arm
+
+
 def make_backend(a, mask, profile_prefix=None):
     """One context of the selected backend (#15). ORT runs on the CPU: the
     NPU core mask is a rejected capability, never applied. profile_prefix
-    turns on ORT's profiler (backend-namespace timestamps)."""
+    turns on ORT's profiler (backend-namespace timestamps). --nonblocking
+    (#48) gives an ORT context run_async submission."""
     if getattr(a, 'backend', 'rknn') == 'ort':
-        return benchmark.OrtBackend(a.model, profile_prefix=profile_prefix)
+        return benchmark.OrtBackend(a.model, profile_prefix=profile_prefix,
+                                    nonblocking=getattr(a, 'nonblocking', False))
     return benchmark.RknnBackend(a.model, mask)
 
 
 def backend_args_error(a):
     """Why a backend/flag combination cannot run, or None. Shared by every
-    entry point that accepts --backend-timestamps (#15)."""
+    entry point that accepts --backend-timestamps (#15) or --nonblocking (#48)."""
     if getattr(a, 'backend_timestamps', False) and getattr(a, 'backend', 'rknn') != 'ort':
         return '--backend-timestamps: RKNNLite exposes no request timestamps (ort only)'
+    if getattr(a, 'nonblocking', False) and getattr(a, 'backend', 'rknn') != 'ort':
+        return '--nonblocking: RKNN async_mode is unexplored (#21); ort only'
     return None
+
+
+def run_one(backend, x, nonblocking):
+    """One request through the engine's request states, in either submission
+    mode. Returns (output, boundaries): engine-namespace integer ns.
+    - blocking: submit, wait and collect are one call; t_submit_ns and
+      t_complete_ns are that call's start and return.
+    - non-blocking (#48): t_submit_ns just before the handoff,
+      t_submit_return_ns when the handoff call returns, t_complete_ns when
+      completion is observed (stamped first thing in the runtime's callback,
+      on its thread), t_collected_ns when this thread has taken the output.
+    None of these is a device event, and no device event is derived from them."""
+    state = engine.advance('created', 'prepared')     # the caller's input is already prepared
+    if not nonblocking:
+        t0 = time.perf_counter_ns()
+        out = backend.infer(x)                          # submit, wait and collect: one call
+        t1 = time.perf_counter_ns()
+        for s in ('submitted', 'completed', 'collected'):
+            state = engine.advance(state, s)
+        return out, {'t_submit_ns': t0, 't_complete_ns': t1}
+    t0 = time.perf_counter_ns()
+    req = backend.submit(x)
+    t_ret = time.perf_counter_ns()
+    state = engine.advance(state, 'submitted')
+    if not req.done.wait(COMPLETION_TIMEOUT_S):
+        engine.advance(state, 'error')
+        raise RuntimeError(f'request never completed within {COMPLETION_TIMEOUT_S} s')
+    if req.error:
+        engine.advance(state, 'error')
+        raise RuntimeError(f'request failed in the runtime: {req.error}')
+    state = engine.advance(state, 'completed')
+    out = engine.single_output(req.outputs)
+    t_col = time.perf_counter_ns()
+    engine.advance(state, 'collected')
+    return out, {'t_submit_ns': t0, 't_submit_return_ns': t_ret, 't_complete_ns': req.t_complete_ns,
+                 't_collected_ns': t_col}
 
 
 def backend_clock(name, timestamps):
@@ -105,7 +153,7 @@ def attach_backend_times(rows, events, warmup):
     return rows
 
 
-def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out, placement=None):
+def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out, placement=None, nonblocking=False):
     """Measured stream for one context. Validation happens after the loop so
     throughput is not inflated by host-side checking inside the stream.
     placement (a benchmark.Placement, optional, #44) is read just before and
@@ -121,17 +169,15 @@ def worker(ctx_id, backend, x, ref, n, atol, rtol, barrier, out, placement=None)
         recs = []
         for seq in range(n):
             before = placement() if placement else None     # outside t_submit..t_complete
-            t0 = time.perf_counter_ns()
-            actual = backend.infer(x)
-            t1 = time.perf_counter_ns()
+            actual, t = run_one(backend, x, nonblocking)
             after = placement() if placement else None      # outside t_submit..t_complete
-            recs.append((seq, t0, t1, before, after, np.asarray(actual, dtype=np.float32).reshape(-1)))
+            recs.append((seq, t, before, after, np.asarray(actual, dtype=np.float32).reshape(-1)))
         out[ctx_id] = {'error': None, 'rows': [
-            {'context_id': ctx_id, 'seq': seq, 't_submit_ns': t0, 't_complete_ns': t1,
-             'latency_us': (t1 - t0) / 1000, **benchmark.evaluate(flat, ref, atol, rtol),
+            {'context_id': ctx_id, 'seq': seq, **t,
+             'latency_us': (t['t_complete_ns'] - t['t_submit_ns']) / 1000, **benchmark.evaluate(flat, ref, atol, rtol),
              **({f'{k}_before': v for k, v in before.items()} if before else {}),
              **({f'{k}_after': v for k, v in after.items()} if after else {})}
-            for seq, t0, t1, before, after, flat in recs]}
+            for seq, t, before, after, flat in recs]}
     except Exception as e:
         out[ctx_id] = {'error': f'{type(e).__name__}: {e}', 'rows': []}
 
@@ -270,11 +316,12 @@ def run_thread_execution(a, masks, x, ref, workdir):
     try:
         for b in backends:
             for _ in range(a.warmup):
-                b.infer(x)
+                run_one(b, x, a.nonblocking)                # warm-up uses the measured submission path
         barrier = threading.Barrier(len(backends))
         results = {}
         threads = [threading.Thread(target=worker,
-                                    args=(c, b, x, ref, a.requests, a.atol, a.rtol, barrier, results, placement))
+                                    args=(c, b, x, ref, a.requests, a.atol, a.rtol, barrier, results, placement,
+                                          a.nonblocking))
                    for c, b in zip(ids, backends)]
         for th in threads: th.start()
         for th in threads: th.join()
@@ -325,6 +372,9 @@ def main():
                    help='rknn (NPU, RKNNLite; default) or ort (CPU ONNX Runtime contexts, #15)')
     p.add_argument('--backend-timestamps', action='store_true',
                    help='ort: record ORT profiler model_run times per request, in their own namespace')
+    p.add_argument('--nonblocking', action='store_true',
+                   help='ort: non-blocking submission via run_async, one request in flight per context (#48); '
+                        'the context runs 2 intra-op threads (RunAsync requires a pool thread)')
     p.add_argument('--record-placement', action='store_true',
                    help="per request, outside the t_submit..t_complete interval: the worker thread's CPU, "
                         "its cpufreq policy's current frequency, and the DDR and NPU devfreq, before and "
@@ -344,11 +394,13 @@ def main():
     cpus_requested, cpus_allowed = benchmark.pin(a)     # before any context or worker starts
     out.mkdir(parents=True, exist_ok=True)
     mode = 'processes' if a.processes else 'threads'
+    submission = 'nonblocking' if a.nonblocking else 'blocking'
     x = np.load(a.input, allow_pickle=False).astype(np.float32)
     ref = np.asarray(np.load(a.reference, allow_pickle=False), dtype=np.float32).reshape(-1)
     config = {'arms': list(ARMS), 'arm_masks': ARMS, 'requests_per_context': a.requests,
               'warmup_per_context': a.warmup, 'repeats': a.repeats, 'seed': a.seed,
-              'atol': a.atol, 'rtol': a.rtol, 'execution_mode': mode, 'backend': a.backend,
+              'atol': a.atol, 'rtol': a.rtol, 'execution_mode': mode, 'submission': submission,
+              'inflight_per_context': 1, 'backend': a.backend,
               'backend_timestamps': a.backend_timestamps, 'record_placement': a.record_placement}
     rng = random.Random(a.seed)
     all_rows, order_log, executions = [], [], []
@@ -380,8 +432,9 @@ def main():
     if any(len(v) != 1 for v in capabilities.values()):
         raise SystemExit('FAIL: negotiated capabilities differ between repeats of an arm')
 
-    run = {'schema_version': 'multicontext-0.4',  # 0.2: execution_mode, executions, cpus; 0.3: clocks,
-           # capabilities, backend; 0.4: per-request placement (--record-placement, #44)
+    run = {'schema_version': 'multicontext-0.5',  # 0.2: execution_mode, executions, cpus; 0.3: clocks,
+           # capabilities, backend; 0.4: per-request placement (--record-placement, #44); 0.5: submission,
+           # inflight_per_context, non-blocking boundaries t_submit_return_ns / t_collected_ns (#48)
            'utc': datetime.now(timezone.utc).isoformat(),
            'run_id': uuid.uuid4().hex,
            **benchmark.git_provenance(),
@@ -395,10 +448,12 @@ def main():
            'input_sha256': benchmark.sha(a.input), 'reference_sha256': benchmark.sha(a.reference),
            'clock': 'time.perf_counter_ns',
            'clock_info': str(time.get_clock_info('perf_counter')),
-           'clocks': {'engine': engine.engine_clock(), 'backend': backend_clock(a.backend, a.backend_timestamps)},
+           'clocks': {'engine': engine.engine_clock(engine.NONBLOCKING_FIELDS if a.nonblocking else ()),
+                      'backend': backend_clock(a.backend, a.backend_timestamps)},
            'capabilities': {
                'run': [engine.capability('cpu_affinity', cpus_requested, cpus_allowed if cpus_requested else None),
                        engine.capability('submission_mode', mode, mode),
+                       engine.capability('submission', submission, submission),
                        engine.capability('engine_timestamps', True, 'engine')],
                'per_arm_contexts': {arm: json.loads(v.pop()) for arm, v in capabilities.items()}},
            'arm_order_per_repeat': order_log,
@@ -408,7 +463,14 @@ def main():
            'coverage': {
                'request_latency': ('host wall time, submit..complete per request'
                                    + ('; includes ORT profiler bookkeeping (--backend-timestamps), so not a '
-                                      'timing baseline' if a.backend_timestamps else '')),
+                                      'timing baseline' if a.backend_timestamps else '')
+                                   + ('; non-blocking: complete = completion observed in the run_async '
+                                      'callback; contexts run 2 intra-op threads, so NOT comparable with '
+                                      'blocking (1-thread) runs' if a.nonblocking else '')),
+               'submission': ('non-blocking (run_async), one request in flight per context; boundaries '
+                              't_submit_ns, t_submit_return_ns, t_complete_ns (callback), t_collected_ns, '
+                              'all engine namespace; no device event recorded or derived' if a.nonblocking
+                              else 'blocking: submit, wait and collect are one call'),
                'host_observed_overlap': 'derived from host request intervals',
                'cpu_placement': ("per request: the worker thread's CPU before and after the call, read "
                                  'outside the t_submit..t_complete interval; migration inside the call '

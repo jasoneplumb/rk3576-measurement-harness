@@ -346,7 +346,7 @@ def worker_main(a):
     --shard-dir. --backend selects RKNN (default) or ORT contexts (#15)."""
     import benchmark
     import numpy as np
-    from multicontext_experiment import attach_backend_times, make_backend, worker
+    from multicontext_experiment import attach_backend_times, make_backend, run_one, worker
     clock = time.get_clock_info('perf_counter')
     shard = Path(a.shard_dir)
     backend = make_backend(a, a.core_mask, shard / 'ort_profile' if a.backend_timestamps else None)
@@ -356,9 +356,10 @@ def worker_main(a):
     profile_file = None
     try:
         for _ in range(a.warmup):
-            backend.infer(x)
+            run_one(backend, x, a.nonblocking)              # warm-up uses the measured submission path
         out = {}
-        worker(a.ctx_id, backend, x, ref, a.requests, a.atol, a.rtol, StdinBarrier(), out, placement)
+        worker(a.ctx_id, backend, x, ref, a.requests, a.atol, a.rtol, StdinBarrier(), out, placement,
+               a.nonblocking)
         if a.backend_timestamps and not out[a.ctx_id]['error']:
             profile_file, events = backend.profile_events()
             attach_backend_times(out[a.ctx_id]['rows'], events, a.warmup)
@@ -394,6 +395,8 @@ def run_python_execution(a, masks, workdir, timeout, ctx_prefix='proc', id_key='
             cmd.append('--backend-timestamps')
         if getattr(a, 'record_placement', False):
             cmd.append('--record-placement')
+        if getattr(a, 'nonblocking', False):
+            cmd.append('--nonblocking')
         ready = threading.Event()
         p = {'proc_id': pid_, 'mask': m, 'dir': d, 'lines': [], 'ready': ready}
         p['popen'] = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -483,11 +486,15 @@ def main():
     p.add_argument('--backend', default='rknn', help=argparse.SUPPRESS)
     p.add_argument('--backend-timestamps', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--record-placement', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--nonblocking', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()
     if a.record_placement and not a.worker:
         # worker-internal (multicontext_experiment --processes): this orchestrator's own run.json
         # does not declare placement in config/coverage, so recording it here would contradict G5
         p.error('--record-placement is worker-internal; use multicontext_experiment.py --record-placement')
+    if a.nonblocking and not a.worker:
+        # worker-internal (multicontext_experiment --processes --nonblocking, #48), for the same reason
+        p.error('--nonblocking is worker-internal; use multicontext_experiment.py --nonblocking')
     if a.worker or not a.reanalyze:     # every path that builds a context (--reanalyze stays stdlib-only)
         from multicontext_experiment import backend_args_error
         if backend_args_error(a):
