@@ -30,8 +30,8 @@ Execution modes (#25), recorded as configuration.execution_mode:
 Submission (#48), recorded as configuration.submission, orthogonal to the
 execution mode: blocking (default; submit, wait and collect are one call) or
 --nonblocking (ORT only: session.run_async, one request in flight per
-context, completion observed in the runtime's callback; RKNN async_mode is
-#21). Every request walks engine.advance's states in run_one().
+context, completion observed in the runtime's callback; RKNNLite's
+async_mode is a no-op, #21). Every request walks engine.advance's states in run_one().
 --cpus pins this process (and every worker it starts) before any context
 loads, verified via Cpus_allowed_list. --record-placement (#44) reads each
 worker's CPU and the CPU/DDR/NPU frequencies just before and just after every
@@ -91,7 +91,7 @@ def backend_args_error(a):
     if getattr(a, 'backend_timestamps', False) and getattr(a, 'backend', 'rknn') != 'ort':
         return '--backend-timestamps: RKNNLite exposes no request timestamps (ort only)'
     if getattr(a, 'nonblocking', False) and getattr(a, 'backend', 'rknn') != 'ort':
-        return '--nonblocking: RKNN async_mode is unexplored (#21); ort only'
+        return '--nonblocking: RKNNLite async_mode is a no-op, rknn_run always blocks (#21); ort only'
     return None
 
 

@@ -19,8 +19,9 @@ capability negotiation and returning outputs.
   with optional ORT-profiler timestamps in their own namespace
   (`--backend-timestamps`).
 - **Non-blocking submission (#48):** implemented for ORT (`--nonblocking`,
-  `session.run_async`, schema `multicontext-0.5`). RKNN's `async_mode` stays
-  unexplored (#21), so RKNN contexts submit blocking only.
+  `session.run_async`, schema `multicontext-0.5`). RKNN contexts submit
+  blocking only: RKNNLite 2.3.2's `async_mode` is a no-op (#21,
+  `docs/results-rknn-async-mode.md`).
 - **Frozen schema (#48):** the clock-namespace metadata is frozen schema as of
   `multicontext-0.5`. #15's promotion checklist passed in full
   (`docs/results-nonblocking-promotion.md`). Changing the `clocks` block's
@@ -120,7 +121,7 @@ missing measurement is null with a reason, never zero.
 | Intra-op threads | not exposed | accepted: 1; **2 when non-blocking** (ORT 1.19.2 refuses `RunAsync` with no pool thread beyond the caller) |
 | Submission: blocking thread | accepted | accepted |
 | Submission: worker process (#25) | accepted | accepted |
-| Submission: non-blocking | not implemented (`async_mode`, #21); `--nonblocking` is refused | accepted: `run_async`, one request in flight per context (#48) |
+| Submission: non-blocking | **rejected**: `async_mode` sets `RKNN_FLAG_ASYNC_MASK` but `rknn_run` is always called blocking, so every call returns its own frame (no-op, #21); `--nonblocking` is refused | accepted: `run_async`, one request in flight per context (#48) |
 | Engine timestamps | accepted (CLOCK_MONOTONIC) | accepted |
 | Backend timestamps | **unavailable** (RKNNLite exposes none; `--backend-timestamps` is refused) | accepted when requested: the ORT profiler's `model_run` events, in a per-context namespace |
 | Output names | not exposed (`None`) | accepted |
@@ -261,8 +262,8 @@ same engine.
   `docs/preregistration-nonblocking-promotion.md`):** after ORT non-blocking
   submission landed (#87), all four items passed over twelve run directories:
   #49's RKNN and ORT blocking runs plus four ORT non-blocking runs.
-  `promote: YES`. Item 3 is met by **one** non-blocking backend, ORT; RKNN
-  submits blocking only (#21).
+  `promote: YES`. Item 3 is met by **one** non-blocking backend, ORT. RKNN
+  submits blocking only, because RKNNLite's `async_mode` is a no-op (#21).
 
 **What is frozen** is the form of the `clocks` block:
 - each clock's `namespace`, `unit`, `sync` and `fields`, plus `scope` where a
@@ -275,8 +276,10 @@ A later change to any of these is a new schema version, never a silent edit.
 
 ## Not in v0.1
 
-- Non-blocking submission on RKNN (`async_mode`, #21), more than one request
-  in flight per context, and cancellation.
+- Non-blocking submission on RKNN. RKNNLite's `async_mode` is a no-op (#21);
+  real non-blocking needs the C API (`rknn_run` with `non_block=1`, then
+  `rknn_wait`), which would be a new backend.
+- More than one request in flight per context, and cancellation.
 - Backend-namespace timestamps from RKNN (RKNNLite exposes none).
 - Zero-copy observation.
 - A task adapter: MobileNetV2 (#38) is its first user.
