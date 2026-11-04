@@ -1,8 +1,8 @@
 # Pre-registration: does an instrumented power-path state track A0's wander under fixed CPU clocks? (issue #67)
 
-**DRAFT — not registered, awaiting owner adjudication.** Nothing here binds
-any run until this file is merged. Once merged, the rules are fixed; a change
-would need a new, committed addendum. A result outside a prediction is a
+Registered on owner adjudication (2026-11-03) and merged before any measured
+window. The rules here are fixed; a change would need a new, committed
+addendum. A result outside a prediction is a
 finding, never a cue to adjust the protocol. A failed window is recorded as
 failed; the one registered re-run exception is in "Re-run policy" below.
 
