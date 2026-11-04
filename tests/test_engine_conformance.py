@@ -366,7 +366,7 @@ class SecondBackend(unittest.TestCase):
                     self.assertEqual(by['backend_timestamps']['accepted'], 'ort_profiler')
             self.assertEqual({c['name']: c['status'] for c in run['capabilities']['run']},
                              {'cpu_affinity': 'not_requested', 'submission_mode': 'accepted',
-                              'engine_timestamps': 'accepted'})
+                              'submission': 'accepted', 'engine_timestamps': 'accepted'})
             self.assertEqual(set(analysis['comparisons']['aa_consistency']), {'arm2_vs_arm1', 'arm4_vs_arm1',
                                                                              'arm5_vs_arm3'})
             self.assertIn('not engine time', analysis['backend_namespace']['label'])
@@ -400,7 +400,7 @@ class SecondBackend(unittest.TestCase):
         statuses = {c['status'] for ctxs in run['capabilities']['per_arm_contexts'].values()
                     for caps in ctxs for c in caps if c['name'] == 'core_mask'}
         self.assertEqual(statuses, {'unknown'})
-        self.assertEqual(run['schema_version'], 'multicontext-0.4')
+        self.assertEqual(run['schema_version'], 'multicontext-0.5')
 
     def test_promotion_checklist_on_both_backends(self):
         report = engine.promotion([self.rknn, *self.runs.values()], analyze)

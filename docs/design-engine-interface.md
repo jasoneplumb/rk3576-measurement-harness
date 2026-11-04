@@ -18,8 +18,9 @@ capability negotiation and returning outputs.
   `run.json`. It runs ORT contexts as a second backend (`--backend ort`, #15),
   with optional ORT-profiler timestamps in their own namespace
   (`--backend-timestamps`).
-- **Documented but not implemented:** the asynchronous submission parts of the
-  lifecycle (`async_mode` stays #21). They are marked where they appear.
+- **Non-blocking submission (#48):** implemented for ORT (`--nonblocking`,
+  `session.run_async`, schema `multicontext-0.5`). RKNN's `async_mode` stays
+  unexplored (#21), so RKNN contexts submit blocking only.
 - **Not frozen:** the clock-namespace metadata is a convention, not schema,
   until #15's promotion checklist passes.
 
@@ -50,14 +51,31 @@ initialize → prepare → submit → wait → collect → close
 | collect | take **every** output | `infer_all` | `infer_all` |
 | close | release the runtime | no-op | `release()` |
 
-**Blocking submission** (both current backends): submit, wait and collect are
-one synchronous call. The engine timestamps the call's start and return in the
+**Blocking submission** (both backends; the default): submit, wait and collect
+are one synchronous call. The engine timestamps the call's start and return in the
 engine namespace (`t_submit_ns`, `t_complete_ns`).
 - **Never fabricate device events:** these boundaries are host call
   boundaries. No step may present them as device events, and none fabricates
   a device start or end from them.
 - **Labels:** `latency_us` is synchronous call wall time, never accelerator
   execution time.
+
+**Non-blocking submission** (#48; ORT only, `--nonblocking`): the handoff
+returns before completion, which is observed separately. One request is in
+flight per context. Every boundary is an engine-namespace integer ns:
+- `t_submit_ns` just before the handoff (`session.run_async`);
+- `t_submit_return_ns` when the handoff call returns (≥ `t_submit_ns`);
+- `t_complete_ns` when completion is **observed**: stamped first thing in
+  the runtime's callback, on its pool thread;
+- `t_collected_ns` when the submitting thread has taken the output
+  (≥ `t_complete_ns`).
+
+Completion may precede the handoff's return (the callback can run first), so
+that order is not required. `latency_us` stays `t_complete − t_submit`. As
+for blocking, none of these is a device event and none is derived from
+them. ORT 1.19.2 refuses `RunAsync` with one intra-op thread, so a
+non-blocking context runs two: a negotiated capability, and non-blocking
+latencies are **not comparable** with blocking (one-thread) runs.
 
 ## Request states
 
@@ -75,8 +93,8 @@ created → prepared → submitted → completed → collected
   row is evidence; it is never dropped.
 - **Worker exception:** the request ends in *error*. The engine aborts the arm
   and writes no partial evidence, as both engines already do.
-- **Cancellation:** v0.1 never cancels; *cancelled* is reserved for
-  asynchronous submission.
+- **Cancellation:** the engine never cancels; *cancelled* stays reachable
+  only before submit, and no path takes it yet.
 
 ## Capability negotiation
 
@@ -97,10 +115,10 @@ missing measurement is null with a reason, never zero.
 |---|---|---|
 | NPU core mask | requested → **unknown** (silent substitution, no accepted-mask query, G0) | requested → **rejected** (not applicable) |
 | CPU affinity (`--cpus`) | accepted, verified via `Cpus_allowed_list` | accepted, verified |
-| Intra-op threads | not exposed | accepted: 1 |
+| Intra-op threads | not exposed | accepted: 1; **2 when non-blocking** (ORT 1.19.2 refuses `RunAsync` with no pool thread beyond the caller) |
 | Submission: blocking thread | accepted | accepted |
 | Submission: worker process (#25) | accepted | accepted |
-| Submission: non-blocking | not implemented (`async_mode`, #21) | not implemented (`run_async` exists in 1.19, unused) |
+| Submission: non-blocking | not implemented (`async_mode`, #21); `--nonblocking` is refused | accepted: `run_async`, one request in flight per context (#48) |
 | Engine timestamps | accepted (CLOCK_MONOTONIC) | accepted |
 | Backend timestamps | **unavailable** (RKNNLite exposes none; `--backend-timestamps` is refused) | accepted when requested: the ORT profiler's `model_run` events, in a per-context namespace |
 | Output names | not exposed (`None`) | accepted |
@@ -111,7 +129,8 @@ missing measurement is null with a reason, never zero.
 - **engine:** `time.perf_counter_ns`.
   - On Linux that is `clock_gettime(CLOCK_MONOTONIC)`, asserted per worker
     process in process mode, so it is one namespace across processes on one
-    host. Unit ns. Fields `t_submit_ns`, `t_complete_ns`.
+    host. Unit ns. Fields `t_submit_ns`, `t_complete_ns`; non-blocking runs
+    add `t_submit_return_ns` and `t_collected_ns`.
   - The handoff proposed `CLOCK_MONOTONIC_RAW`. v0.1 keeps `CLOCK_MONOTONIC`,
     because all recorded evidence uses it and NTP slewing is irrelevant at the
     seconds-long windows measured. A future change would be a new namespace,
@@ -164,10 +183,11 @@ declaration for the two `t_*_ns` fields and nothing else.
 |---|---|---|---|
 | blocking thread | `multicontext_experiment.py` (default), `benchmark.py` | contexts share one interpreter | `execution_mode: threads` |
 | worker process | `multicontext_experiment.py --processes` (#25) | one interpreter + runtime per context; stdin barrier start; shards merged by the parent | `execution_mode: processes`, per-worker pid / clock / affinity / runtime |
-| non-blocking | — (#21, deferred) | — | — |
+| non-blocking | `multicontext_experiment.py --nonblocking` (ORT; either execution mode, #48) | as the execution mode | `submission: nonblocking`, `inflight_per_context: 1`, the extra boundaries |
 
-**Per-request blocking:** both implemented modes are blocking per request; the
-worker process only moves the blocking call into another interpreter.
+**Submission is orthogonal to the execution mode:** threads and processes say
+where a context runs; `configuration.submission` says how each request is
+handed off. The worker process only moves the call into another interpreter.
 
 **Placement:** a mode comparison is valid only at the same verified placement
 (#25).
@@ -234,7 +254,8 @@ same engine.
 
 ## Not in v0.1
 
-- Non-blocking submission and cancellation (#21).
+- Non-blocking submission on RKNN (`async_mode`, #21), more than one request
+  in flight per context, and cancellation.
 - Backend-namespace timestamps from RKNN (RKNNLite exposes none).
 - Zero-copy observation.
 - A task adapter: MobileNetV2 (#38) is its first user.

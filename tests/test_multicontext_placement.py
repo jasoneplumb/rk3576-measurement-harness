@@ -142,7 +142,7 @@ class EnginePlacementModes(unittest.TestCase):
 
     def test_run_json_declares_placement(self):
         for mode, (_, run, _) in self.runs.items():
-            self.assertEqual(run['schema_version'], 'multicontext-0.4', mode)
+            self.assertEqual(run['schema_version'], 'multicontext-0.5', mode)
             self.assertIsNone(run['cpus_requested'], mode)   # unpinned, the #44 condition
             self.assertTrue(run['coverage']['cpu_placement'].startswith('per request'), mode)
             self.assertTrue(run['coverage']['cpu_ddr_npu_frequency'].startswith('per request'), mode)
