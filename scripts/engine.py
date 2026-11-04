@@ -340,8 +340,8 @@ def promotion(dirs, reanalyze=None):
                                           'blocking_present': present['blocking'],
                                           'nonblocking_present': present['nonblocking'],
                                           'conforming': conforming,
-                                          'note': 'non-blocking: ORT run_async (#48); RKNN async_mode is '
-                                                  'unexplored (#21)'}
+                                          'note': 'non-blocking: ORT run_async (#48); RKNNLite async_mode is '
+                                                  'a no-op, so RKNN submits blocking only (#21)'}
 
     def item4():
         detail = {r['dir']: r['problems'] for r in runs}
