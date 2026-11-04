@@ -36,8 +36,10 @@
 #     stopped without sudo, so
 #   - a mixer guard re-reads the case's controls every 10 s and re-asserts any
 #     that changed, logging each change (mixer_guard.log in the results dir);
-#   - full mixer contents of cards 1 (ES8388) and 2 (reSpeaker XVF3800) are
-#     saved before and after;
+#   - full mixer contents of the ES8388 (card ID rockchipes8388) and the
+#     reSpeaker XVF3800 (card ID Array) are saved before and after; cards are
+#     addressed by ID, never by number, because enumeration order changes per
+#     boot (#81);
 #   - 'SAI1 SDI0 Loopback Switch' Disable written while the SAI is idle is
 #     lost: the capture input stays latched to the idle playback serializer
 #     and delivers digital zero, with the control reading Disable (addendum).
