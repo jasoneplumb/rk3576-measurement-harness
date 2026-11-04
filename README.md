@@ -55,6 +55,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [FNB58 automated whole-device energy](docs/results-fnb58-energy.md) ·
 [Stage 6 duty-cycled energy pre-registration](docs/preregistration-kws-stage6-energy.md) ·
 [Stage 6 duty-cycled energy](docs/results-kws-stage6-energy.md) ·
+[KWS Stage 8 OpenTelemetry export](docs/results-kws-stage8-otel.md) ·
 [session drift pre-registration](docs/preregistration-drift.md) ·
 [session drift at the block timescale](docs/results-drift.md) ·
 [A72 governor-pin pre-registration](docs/preregistration-governor-pin.md) ·
