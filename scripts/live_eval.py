@@ -4,7 +4,7 @@ ingest boundary, replacing Stage 4's file playback (docs/results-kws-stage4b.md)
 
 The capture process is artifacts/ea_capture (capture/ea_capture.c, built by
 scripts/build_capture.sh against the edge-audio submodule). It runs one
-edge-audio stream fed either by the ES8388 microphone (ALSA hw:1,0, 16 kHz
+edge-audio stream fed either by the ES8388 microphone (ALSA card rockchipes8388, 16 kHz
 mono S16_LE) or by a WAV released in real time (digital injection: the same
 core, queue, consumer, and pipe, minus the microphone). Its stdout carries one
 56-byte record per frame (320 samples follow) or event; this module reads them.
@@ -84,6 +84,9 @@ FLAG_DISCONTINUITY, FLAG_CLIPPED, FLAG_SILENT, FLAG_NO_ANCHOR = 1, 2, 4, 256
 EVENT_KINDS = {1: 'QUEUE_OVERFLOW', 2: 'DISCONTINUITY', 3: 'ADAPTER_FAULT'}
 CAPTURE_BIN = Path('artifacts/ea_capture')
 CAPTURE_PROVENANCE = Path('artifacts/ea_capture.provenance.json')
+# ALSA cards by card ID, never by number: enumeration order changes per boot (#81).
+ES8388_CARD = 'rockchipes8388'
+ES8388_PCM = f'hw:CARD={ES8388_CARD},DEV=0'
 STAGE4_PARAMS_SHA256 = '2c277491d61bd37a505134418e6ff939eb250f87e3c4d7d3af001db6f6deedac'   # frozen in Stage 4
 WARMUP_SEED = 7
 ALIGN_MIN_SCORE, ALIGN_MAX_DRIFT_PPM = 0.3, 1000.0   # registered for the played-back reference
@@ -1037,7 +1040,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--mode', required=True, choices=['soak', 'run', 'analyze', 'recompute'])
     p.add_argument('--source', choices=['alsa', 'wav'], default='alsa')
-    p.add_argument('--device', default='hw:1,0', help='ALSA capture PCM (ES8388: hw:1,0)')
+    p.add_argument('--device', default=ES8388_PCM, help='ALSA capture PCM, by card ID')
     p.add_argument('--wav', help='--source wav: the WAV released in real time')
     p.add_argument('--stream', choices=['dev', 'eval'], help='--source wav: verify the WAV is this Stage 4 stream')
     p.add_argument('--seconds', type=float, default=0, help='capture duration; 0 = to the end of the WAV')
@@ -1048,7 +1051,7 @@ def main():
                    help='Stage 6: drain the capture pipe every N ms on CLOCK_MONOTONIC (0 = each frame on arrival)')
     p.add_argument('--run', help='recompute: the saved live run dir to evaluate again offline')
     p.add_argument('--capture-bin', default=str(CAPTURE_BIN))
-    p.add_argument('--mixer-card', default='1')
+    p.add_argument('--mixer-card', default=ES8388_CARD)
     p.add_argument('--save-pcm', action='store_true', help='keep the delivered audio (board-side, gitignored)')
     p.add_argument('--backend', choices=['ort', 'rknn'])
     p.add_argument('--model')

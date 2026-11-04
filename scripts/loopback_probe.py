@@ -59,6 +59,9 @@ PAD_S = 0.25
 CAPTURE_BUFFER_US = 2_000_000                # arecord writes its WAV in the reading thread: absorb I/O stalls
 WINDOW_S = 0.1
 WINDOW_MIN_CORRELATION = 0.9
+# ALSA cards by card ID, never by number: enumeration order changes per boot (#81).
+ES8388_CARD, XVF3800_CARD = 'rockchipes8388', 'Array'
+ES8388_PCM = f'hw:CARD={ES8388_CARD},DEV=0'
 SILENT_DBFS = -60.0                          # edge-audio's silence threshold (frame RMS)
 
 
@@ -265,14 +268,14 @@ def main():
     p.add_argument('--reference', default='artifacts/kws_stage4/eval_stream.wav')
     p.add_argument('--start', type=float, default=30.0, help='slice start in the reference (s)')
     p.add_argument('--seconds', type=float, default=5.0, help='slice length (s)')
-    p.add_argument('--capture-device', default='hw:1,0')
-    p.add_argument('--play-device', default='hw:1,0')
+    p.add_argument('--capture-device', default=ES8388_PCM)
+    p.add_argument('--play-device', default=ES8388_PCM)
     p.add_argument('--channels', type=int, default=1, help='capture channels')
     p.add_argument('--play-channels', type=int, default=1, help='the slice duplicated onto this many channels')
     p.add_argument('--pad', type=float, default=PAD_S, help='digital silence played after the slice (s)')
     p.add_argument('--lead', type=float, default=0.5, help='capture runs this long before playback starts (s)')
     p.add_argument('--tail', type=float, default=1.5, help='capture runs this long past the slice (s)')
-    p.add_argument('--mixer-cards', nargs='*', default=['1', '2'])
+    p.add_argument('--mixer-cards', nargs='*', default=[ES8388_CARD, XVF3800_CARD])
     p.add_argument('--label')
     p.add_argument('--rate', type=int, default=16000, help='level: capture rate')
     p.add_argument('--require-signal', action='store_true', help='level: fail on digital zero')

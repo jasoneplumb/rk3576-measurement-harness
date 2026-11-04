@@ -3,7 +3,7 @@
  * docs/results-kws-stage4b.md). Two source adapters feed one edge-audio
  * stream (the edge-audio/ submodule, pinned by SHA):
  *
- *   --source alsa  the ES8388 capture PCM (default hw:1,0), 16 kHz mono
+ *   --source alsa  the ES8388 capture PCM (default hw:CARD=rockchipes8388,DEV=0), 16 kHz mono
  *                  S16_LE natively, read one 320-sample block (one K-06 frame,
  *                  20 ms) at a time;
  *   --source wav   a 16 kHz mono 16-bit WAV, released one 320-sample block
@@ -88,7 +88,7 @@ static struct {
     const char *source, *device, *wav, *meta;
     uint32_t queue_capacity, period, buffer;
     double seconds;
-} opt = { "alsa", "hw:1,0", NULL, NULL, 100, FRAME, 10 * FRAME, 0 };
+} opt = { "alsa", "hw:CARD=rockchipes8388,DEV=0", NULL, NULL, 100, FRAME, 10 * FRAME, 0 };
 
 static ea_stream *g_s;
 static sem_t g_ready;
@@ -561,7 +561,7 @@ static void write_meta(const char *path, int64_t mono0, int64_t real0, int64_t m
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: ea_capture --source alsa|wav [--device hw:1,0] [--wav file] [--seconds S]\n"
+    fprintf(stderr, "usage: ea_capture --source alsa|wav [--device PCM] [--wav file] [--seconds S]\n"
                     "                  [--queue FRAMES] [--period FRAMES] [--buffer FRAMES] --meta out.json\n");
     exit(2);
 }
