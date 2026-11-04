@@ -656,8 +656,9 @@ def run(a):
     if 'CLOCK_MONOTONIC' not in clock.implementation:
         raise SystemExit(f'FAIL: time.monotonic_ns is {clock.implementation}, not CLOCK_MONOTONIC')
     perf = time.get_clock_info('perf_counter')
-    if perf.implementation != clock.implementation:
-        # stage_bounds_ns (perf_counter_ns) and t_decision_ns (monotonic_ns) must be one clock (Stage 8)
+    if a.mode == 'run' and perf.implementation != clock.implementation:
+        # only --mode run has a pipeline: its stage_bounds_ns (perf_counter_ns) and t_decision_ns
+        # (monotonic_ns) must be one clock (Stage 8); a soak never reads perf_counter
         raise SystemExit(f'FAIL: time.perf_counter_ns is {perf.implementation}, not {clock.implementation}')
     stream = None
     if a.source == 'wav' and a.stream:
