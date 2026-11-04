@@ -38,6 +38,7 @@ Documentation: [methodology & uncertainty](docs/methodology.md) ·
 [schema promotion pre-registration](docs/preregistration-schema-promotion.md) ·
 [second backend & schema promotion](docs/results-schema-promotion.md) ·
 [non-blocking promotion pre-registration](docs/preregistration-nonblocking-promotion.md) ·
+[non-blocking promotion: schema frozen](docs/results-nonblocking-promotion.md) ·
 [KWS slice design](docs/design-wake-word-slice.md) ·
 [workload research suite](docs/design-workload-suite.md) ·
 [KWS baseline](docs/results-kws-baseline.md) ·
