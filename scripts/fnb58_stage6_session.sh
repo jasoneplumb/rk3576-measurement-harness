@@ -71,10 +71,28 @@ STAGE6E=scripts/kws_stage6_energy_board.sh
 #   run $(for b in 1 2 3 4 5 6; do if [ $((b % 2)) = 1 ]; then o='OD PF PF OD';
 #     else o='PF OD OD PF'; fi; p=1; for c in $o; do printf 'b%s_w%s:A0:%s ' \
 #     $b $p $c; p=$((p + 1)); done; done)
+#
+# And one for #67's power-path session (docs/preregistration-power-path.md,
+# #82): PIN_CMD, the board-side both-policy pin command. Unset, nothing below
+# changes. Set, e.g.
+#   PIN_CMD='PIN_STATE=results_board_kws_path scripts/cpu_pin_board.sh'
+#   TAG_PREFIX=path_ EVID=results_board_kws_path
+#   MARK_CMD='.venv/bin/python scripts/power_path_mark.py
+#             --out results_board_kws_path/marks.jsonl' ...
+# then, before SESSION_START and once only: `sudo-check`, `save` (governors
+# and ondemand tunables of both policies), `set performance`, with `restore`
+# trapped on any exit of this script. The pin is one condition for the whole
+# session, so no window writes a governor. Specs stay <pass>:<arm>. PIN_CMD
+# and GOV_CMD are refused together.
+# The registered schedule, odd blocks A0 C1000 C1000 A0, even C1000 A0 A0 C1000:
+#   run $(for b in 1 2 3 4 5 6; do if [ $((b % 2)) = 1 ]; then o='A0 C1000
+#     C1000 A0'; else o='C1000 A0 A0 C1000'; fi; p=1; for a in $o; do
+#     printf 'b%s_w%s:%s ' $b $p $a; p=$((p + 1)); done; done)
 TAG_PREFIX=${TAG_PREFIX:-s6e_p}
 MARK_CMD=${MARK_CMD:-scripts/kws_stage5_board.sh mark}
 BOARD_ENV=${BOARD_ENV:-}
 GOV_CMD=${GOV_CMD:-}
+PIN_CMD=${PIN_CMD:-}
 
 say() { echo "$(date -u +%FT%TZ) $*"; }
 bssh() { ssh -o BatchMode=yes "$BOARD" "cd $BOARD_DIR && $*"; }
@@ -120,6 +138,26 @@ gov_restore() {
   else say "GOVERNOR_RESTORE_FAILED: restore policy4 by hand"; fi
 }
 
+pin_setup() {     # before SESSION_START, once; restore is trapped from here on
+  trap 'pin_restore' EXIT
+  trap 'exit 130' INT TERM
+  bssh "$PIN_CMD sudo-check" || { say "SESSION_ABORT: sudo-check failed"; exit 1; }
+  bssh "$PIN_CMD save" || { say "SESSION_ABORT: save failed"; exit 1; }
+  bssh "$PIN_CMD set performance" \
+    || { say "SESSION_ABORT: pin set failed"; exit 1; }
+}
+
+pin_restore() {
+  if bssh "$PIN_CMD restore"; then say "PIN_RESTORED"
+  else say "PIN_RESTORE_FAILED: restore both policies and their tunables by hand"; fi
+}
+
+hooks() {         # the session-level hooks; GOV_CMD and PIN_CMD exclude each other
+  if [ -n "$GOV_CMD" ] && [ -n "$PIN_CMD" ]; then
+    echo "GOV_CMD and PIN_CMD are mutually exclusive" >&2; exit 2
+  fi
+}
+
 one() {           # $1: pass, $2: arm, $3: condition (GOV_CMD set only)
   pass=$1; arm=$2; cond=${3:-}
   if [ -n "$GOV_CMD" ]; then tag="${TAG_PREFIX}${pass}_${cond}"
@@ -149,10 +187,12 @@ case "${1:-}" in
   run)
     shift
     [ -n "${1:-}" ] || { echo "run needs <pass>:<arm> ..." >&2; exit 2; }
+    hooks
     if [ -n "$GOV_CMD" ]; then
       check_specs "$@" || exit 2
       gov_setup
     fi
+    [ -z "$PIN_CMD" ] || pin_setup
     say "SESSION_START board $BOARD windows $* settle $SETTLE_S window $WINDOW_S"
     for spec in "$@"; do
       if [ -n "$GOV_CMD" ]; then
@@ -167,10 +207,12 @@ case "${1:-}" in
     ;;
   one)
     [ -n "${3:-}" ] || { echo "one needs <pass> <arm>" >&2; exit 2; }
+    hooks
     if [ -n "$GOV_CMD" ]; then
       check_specs "$2:$3:${4:-}" || exit 2
       gov_setup
     fi
+    [ -z "$PIN_CMD" ] || pin_setup
     one "$2" "$3" "${4:-}"
     ;;
   *) echo "usage: $0 run <pass>:<arm>[:<condition>] [...] | one <pass> <arm> [<condition>]" >&2; exit 2 ;;
