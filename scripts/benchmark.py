@@ -294,7 +294,8 @@ class RknnBackend:
         return [capability('core_mask',core_mask,UNKNOWN,'runtime substitutes silently; accepted mask '
                            'not queryable (G0)'),
                 capability('submission','blocking','inference',
-                           'non-blocking (init_runtime async_mode) is unexplored: #21'),
+                           'non-blocking rejected: RKNNLite 2.3.2 init_runtime async_mode is a no-op '
+                           '(rknn_run always blocks), #21'),
                 capability('backend_timestamps',True if timestamps else None,None,
                            'RKNNLite exposes no request timestamps')]
     def close(self): self.rt.release()

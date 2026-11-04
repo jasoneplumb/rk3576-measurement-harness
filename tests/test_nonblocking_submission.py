@@ -231,13 +231,13 @@ class Artifacts(unittest.TestCase):
                             str(d / 'xr.npy'), '--reference', str(d / 'refr.npy'), '--out', str(d / 'r_nb')],
                            capture_output=True, text=True, env=self.env)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn('async_mode is unexplored (#21)', r.stderr)
+        self.assertIn('async_mode is a no-op, rknn_run always blocks (#21)', r.stderr)
         self.assertFalse((d / 'r_nb').exists())
         pp = str(ROOT / 'scripts' / 'process_parallel_experiment.py')
         w = subprocess.run([sys.executable, pp, '--worker', '--backend', 'rknn', '--nonblocking', '--model',
                             str(d / 'm.rknn'), '--shard-dir', str(d)], capture_output=True, text=True, env=self.env)
         self.assertEqual(w.returncode, 2)
-        self.assertIn('async_mode is unexplored (#21)', w.stderr)
+        self.assertIn('async_mode is a no-op, rknn_run always blocks (#21)', w.stderr)
         top = subprocess.run([sys.executable, pp, '--engine', 'python', '--nonblocking', '--model',
                               str(d / 'm.rknn'), '--out', str(d / 'pp')], capture_output=True, text=True, env=self.env)
         self.assertEqual(top.returncode, 2)

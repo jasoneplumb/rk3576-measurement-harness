@@ -33,6 +33,12 @@ now met by a conforming non-blocking run.
 ORT. RKNN submits blocking only; its `async_mode` is unexplored (#21). Item 3's
 detail records exactly that:
 
+> **Later finding (2026-11-04, #21):** RKNNLite 2.3.2's `async_mode` turned
+> out to be a no-op: `rknn_run` is always called blocking
+> (`docs/results-rknn-async-mode.md`). RKNN non-blocking submission is now
+> **rejected**, not unexplored. Neither this promotion nor the frozen schema
+> changes.
+
 | Backend | Execution mode / submission kinds present |
 |---|---|
 | ORT | threads/blocking, processes/blocking, threads/nonblocking, processes/nonblocking |
@@ -104,7 +110,8 @@ each.
 ## Coverage — NOT measured
 
 - **NPU, RK3576 and device timing: NOT measured.** ORT CPU contexts on the host.
-- **RKNN non-blocking submission: NOT implemented** (#21). The frozen schema
+- **RKNN non-blocking submission: NOT implemented** (#21; later found to be a
+  no-op in RKNNLite, `docs/results-rknn-async-mode.md`). The frozen schema
   does not imply both backends submit non-blocking.
 - **More than one request in flight per context, and cancellation: NOT
   implemented.**
