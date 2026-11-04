@@ -1,6 +1,7 @@
 """rknn_async_probe (#21 phase 1) against a fake RKNNLite whose inference()
-mirrors the vendor wrapper (set_inputs -> run(get_frame_id) -> get_outputs,
-frame id appended to the outputs): the probe must recover the configured
+mirrors the vendor wrapper as observed on the board (set_inputs ->
+run(get_frame_id) -> get_outputs; with get_frame_id the list ends with the
+get_outputs frame id, then run()'s): the probe must recover the configured
 pipeline depth, frame-id pairing and flush cost, and say NO-OP for depth 0."""
 import sys
 import unittest
@@ -20,26 +21,27 @@ def model(x):
 
 class Runtime:
     """depth 0 = synchronous; depth d = get_outputs returns the frame submitted d calls earlier."""
-    def __init__(self, async_mode, depth):
+    def __init__(self, async_mode, depth, ids):
         self.depth = depth if async_mode else 0
-        self.queue, self.next_id, self.x = deque(), 1, None
+        self.ids = ids   # False: every id is 0, as RKNNLite 2.3.2 reported on the board
+        self.queue, self.next_id, self.x, self.out_id = deque(), 1, None, 0
 
     def set_inputs(self, inputs, data_type, data_format, inputs_pass_through=None):
         self.x = inputs[0]
 
     def run(self, get_frame_id):
-        fid = self.next_id
+        fid = self.next_id if self.ids else 0
+        self.queue.append((fid, model(self.x)))
         self.next_id += 1
-        self.queue.append(model(self.x))
         return 0, fid
 
     def get_outputs(self, get_frame_id):
-        if len(self.queue) > self.depth:
-            return [self.queue.popleft()]
-        return [np.zeros((1, 4, 1, 1), np.float32)]
+        out_id, out = (self.queue.popleft() if len(self.queue) > self.depth
+                       else (0, np.zeros((1, 4, 1, 1), np.float32)))
+        return [out, out_id] if get_frame_id else [out]
 
 
-def fake(depth, wrappable=True):
+def fake(depth, wrappable=True, ids=True):
     class RKNNLite:
         NPU_CORE_AUTO, NPU_CORE_0, NPU_CORE_1, NPU_CORE_0_1 = 0, 1, 2, 3
         init_kwargs = []
@@ -49,7 +51,7 @@ def fake(depth, wrappable=True):
 
         def init_runtime(self, **kw):
             type(self).init_kwargs.append(kw)
-            rt = Runtime(kw.get('async_mode', False), depth)
+            rt = Runtime(kw.get('async_mode', False), depth, ids)
             self.rknn_runtime = rt if wrappable else Sealed(rt)
             return 0
 
@@ -58,7 +60,7 @@ def fake(depth, wrappable=True):
             r.set_inputs(inputs, data_type, data_format)
             ret = r.run(get_frame_id)
             outs = r.get_outputs(get_frame_id)
-            return outs + [ret[1]] if get_frame_id else outs
+            return outs + [ret[1]] if get_frame_id else outs   # the vendor wrapper appends run()'s id
 
         def release(self):
             pass
@@ -95,19 +97,22 @@ class Helpers(unittest.TestCase):
         xs = P.make_inputs(BASE, 4, 3)
         self.assertEqual(len(xs), 5)
         np.testing.assert_array_equal(xs[0], BASE)
-        self.assertEqual(P.ambiguous_pairs([model(x).reshape(-1) for x in xs], 2e-3, .05), [])
+        self.assertEqual(P.ambiguous_pairs([model(x).reshape(-1) for x in xs]), [])
 
-    def test_match_and_ambiguity(self):
-        refs = [np.array([1., 2.]), np.array([1., 2.0001]), np.array([5., 5.])]
-        self.assertEqual(P.match([1., 2.], refs, 2e-3, .05), [0, 1])
-        self.assertEqual(P.match([9., 9.], refs, 2e-3, .05), [])
-        self.assertEqual(P.match([np.nan, 2.], refs, 2e-3, .05), [])
-        self.assertEqual(P.ambiguous_pairs(refs, 2e-3, .05), [(0, 1)])
+    def test_match_is_exact_and_tolerance_ambiguity_is_counted(self):
+        refs = [np.array([1., 2.]), np.array([1., 2.0001]), np.array([1., 2.])]
+        self.assertEqual(P.match([1., 2.], refs), [0, 2])
+        self.assertEqual(P.match([1., 2.0001], refs), [1])
+        self.assertEqual(P.match([np.nan, 2.], refs), [])
+        self.assertEqual(P.ambiguous_pairs(refs), [(0, 2)])
+        self.assertEqual(P.tolerance_ambiguous_pairs(refs, 2e-3, .05), 3)
 
-    def test_split_frame_id(self):
-        self.assertEqual(P.split_frame_id([np.zeros(1), 7], True)[1], 7)
-        self.assertEqual(P.split_frame_id([np.zeros(1)], False)[1], None)
-        self.assertEqual(P.split_frame_id(None, True), (None, None))
+    def test_split_frame_ids(self):
+        out, ids = P.split_frame_ids([np.zeros(1), 0, 0], True)
+        self.assertEqual((len(out), ids), (1, [0, 0]))
+        self.assertEqual(P.split_frame_ids([np.zeros(1), np.ones(1), 3, 7], True)[1], [3, 7])
+        self.assertEqual(P.split_frame_ids([np.zeros(1)], False)[1], None)
+        self.assertEqual(P.split_frame_ids(None, True), (None, None))
 
     def test_describe_none_and_zeros(self):
         self.assertEqual(P.describe(None), {'kind': 'none'})
@@ -124,9 +129,9 @@ class Probe(unittest.TestCase):
         self.assertTrue(s['first_call']['all_zero'])
         self.assertEqual(s['first_call']['matches'], [])
         self.assertEqual(s['lags'], {1: K - 1})
-        # the fake's frame id names the SUBMITTED frame: constant vs call index, offset 2 vs the returned output
-        self.assertEqual(s['frame_id_minus_call_index'], {1: K + 3})
-        self.assertEqual(s['frame_id_minus_output_index'], {2: K})
+        # run ids name the submitted frame, output ids the returned one (both 1-based in the fake)
+        self.assertEqual(s['run_frame_id_minus_call_index'], {1: K + 3})
+        self.assertEqual(s['output_frame_id_minus_output_index'], {1: K})
         self.assertEqual(s['flush']['extra_calls_needed'], 1)
         self.assertEqual(len(s['flush']['extra_call_wall_ns']), 1)
         self.assertEqual(s['wall_us_calls_1_to_k-1']['n'], K - 1)
@@ -136,6 +141,14 @@ class Probe(unittest.TestCase):
         r = run(0)
         self.assertEqual(r['verdict'], "NO-OP (each call returns its own input's output)")
         self.assertEqual(r['summaries']['async_frame_id']['flush']['extra_calls_needed'], 0)
+
+    def test_board_shape_all_zero_ids(self):
+        r = run(0, ids=False)
+        self.assertEqual(r['verdict'], "NO-OP (each call returns its own input's output)")
+        for name in ('sync_frame_id', 'async_frame_id'):
+            s = r['summaries'][name]
+            self.assertEqual((s['distinct_frame_ids'], s['n_distinct_frame_ids']), ([0], 1))
+            self.assertEqual(s['first_call']['frame_ids'], [0, 0])
 
     def test_depth_two(self):
         s = run(2)['summaries']['async_frame_id_gap']

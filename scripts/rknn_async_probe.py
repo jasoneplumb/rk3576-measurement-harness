@@ -13,20 +13,27 @@ Method:
   checked against the stored reference); 1..K-1 are seeded normal draws;
   input K is a FLUSH input used only after the K probe calls.
 - A sync pass (async_mode=False) gives every input's expected output: the
-  references. They must be pairwise distinguishable at the harness tolerance,
-  or attribution is ambiguous (reported, never assumed).
+  references. Attribution is by BIT-EXACT equality to a reference: the NPU
+  path is deterministic per input, while the harness tolerance cannot
+  separate this model's small outputs (first board run, 2026-11-04: 170 of
+  528 reference pairs within 2e-3/0.05, 0 exact duplicates). Exact duplicates
+  are reported as ambiguous, never assumed; the tolerance is used only to
+  check input 0 against the stored reference.
 - Async passes (fresh context each, async_mode=True): K calls on inputs
   0..K-1, then FLUSH calls on input K. Each returned output is attributed to
-  the input(s) whose reference it matches; lag = call index - matched index.
-  Frame ids (get_frame_id=True) are compared with both the matched index
-  (output pairing) and the call index (submission pairing).
+  the input whose reference it equals; lag = call index - matched index.
+- get_frame_id=True makes inference() return [outputs..., id, id]: the frame
+  id get_outputs() reports, then the one run() reports (the wrapper appends
+  it). The output id is compared with the matched index and the run id with
+  the call index.
 - The vendor wrapper's inference() is set_inputs -> run -> get_outputs; when
   the runtime object allows it, run() and get_outputs() are timed separately
   to see which one blocks.
 
-Passes: sync; async back-to-back; async with a gap between calls (does the
-lag depend on timing?); async without frame ids; async + core mask; sync +
-the same core mask (timing comparison at that mask).
+Passes: sync; sync with frame ids (are ids async-specific?); async
+back-to-back; async with a gap between calls (does the lag depend on
+timing?); async without frame ids; async + core mask; sync + the same core
+mask (timing comparison at that mask).
 """
 import argparse
 import json
@@ -39,7 +46,7 @@ import numpy as np
 from benchmark import (RKNN_DEFAULT_ATOL, RKNN_DEFAULT_RTOL, git_provenance, mapped_runtime_library,
                        percentiles, sha)
 
-SCHEMA = 'rknn-async-probe-0.1'
+SCHEMA = 'rknn-async-probe-0.2'
 
 
 def make_inputs(base, k, seed):
@@ -50,29 +57,38 @@ def make_inputs(base, k, seed):
     return [base] + draws
 
 
-def match(out, refs, atol, rtol):
-    """Indices of every reference this output matches (shape and tolerance)."""
+def match(out, refs):
+    """Indices of every reference this output equals bit-exactly (as float32)."""
     a = np.asarray(out, dtype=np.float32).reshape(-1)
-    return [j for j, r in enumerate(refs)
-            if r.size == a.size and np.isfinite(a).all() and np.allclose(a, r.reshape(-1), atol=atol, rtol=rtol)]
+    return [j for j, r in enumerate(refs) if np.array_equal(a, np.asarray(r, np.float32).reshape(-1))]
 
 
-def ambiguous_pairs(refs, atol, rtol):
-    """Reference pairs an output could not be attributed between (either direction)."""
-    return [(i, j) for i in range(len(refs)) for j in range(i + 1, len(refs))
-            if np.allclose(refs[i], refs[j], atol=atol, rtol=rtol) or np.allclose(refs[j], refs[i], atol=atol, rtol=rtol)]
+def ambiguous_pairs(refs):
+    """Reference pairs no output could be attributed between: exact duplicates."""
+    return [(i, j) for i in range(len(refs)) for j in range(i + 1, len(refs)) if match(refs[i], [refs[j]])]
 
 
-def split_frame_id(result, get_frame_id):
-    """inference() with get_frame_id appends run()'s frame id to the output list."""
+def tolerance_ambiguous_pairs(refs, atol, rtol):
+    """How many reference pairs the harness tolerance could not separate (why attribution is exact)."""
+    return sum(np.allclose(refs[i], refs[j], atol=atol, rtol=rtol) or np.allclose(refs[j], refs[i], atol=atol, rtol=rtol)
+               for i in range(len(refs)) for j in range(i + 1, len(refs)))
+
+
+def split_frame_ids(result, get_frame_id):
+    """(outputs, frame ids): with get_frame_id the trailing non-array elements are ids."""
     if result is None or not get_frame_id:
         return result, None
-    outputs, fid = list(result[:-1]), result[-1]
-    try:
-        fid = int(fid)
-    except (TypeError, ValueError):
-        fid = repr(fid)
-    return outputs, fid
+    result = list(result)
+    n = len(result)
+    while n and not isinstance(result[n - 1], np.ndarray):
+        n -= 1
+    ids = []
+    for v in result[n:]:
+        try:
+            ids.append(int(v))
+        except (TypeError, ValueError):
+            ids.append(repr(v))
+    return result[:n], ids
 
 
 def describe(outputs):
@@ -119,7 +135,7 @@ class PhaseTimer:
 
 
 def run_pass(rknnlite_cls, model, probe_inputs, refs, *, async_mode, get_frame_id, flush_input=None,
-             flush_calls=0, core_mask=None, gap_s=0.0, atol=RKNN_DEFAULT_ATOL, rtol=RKNN_DEFAULT_RTOL):
+             flush_calls=0, core_mask=None, gap_s=0.0):
     """One fresh context: one probe call per input in order, then flush_calls on flush_input."""
     rt = rknnlite_cls()
     ret = rt.load_rknn(model)
@@ -147,12 +163,12 @@ def run_pass(rknnlite_cls, model, probe_inputs, refs, *, async_mode, get_frame_i
             result = rt.inference(inputs=[inputs[i]], data_format=['nchw'], get_frame_id=get_frame_id)
             t1 = time.perf_counter_ns()
             phases = timer.take()
-            outputs, fid = split_frame_id(result, get_frame_id)
+            outputs, ids = split_frame_ids(result, get_frame_id)
             d = describe(outputs)
             row = {'call': call, 'role': role, 'input_index': i, 'wall_ns': t1 - t0, **phases, **d,
-                   'frame_id': fid}
+                   'frame_ids': ids}
             if d['kind'] == 'outputs' and d['n_outputs'] == 1:
-                row['matches'] = match(outputs[0], refs, atol, rtol)
+                row['matches'] = match(outputs[0], refs)
             rec['calls'].append(row)
     finally:
         rt.release()
@@ -173,10 +189,12 @@ def summarize(rec, k):
     probe = [c for c in calls if c['role'] == 'probe']
     lags = Counter(c['call'] - src[c['call']] for c in probe if src[c['call']] is not None)
     unattributed = [c['call'] for c in probe if src[c['call']] is None]
-    # pairing only for outputs of probe inputs: repeated flush inputs share one reference
-    fid_vs_output = Counter(c['frame_id'] - src[c['call']] for c in calls
-                            if isinstance(c['frame_id'], int) and src[c['call']] is not None and src[c['call']] < k)
-    fid_vs_call = Counter(c['frame_id'] - c['call'] for c in calls if isinstance(c['frame_id'], int))
+    # ids are [get_outputs id, run id]; output pairing only for probe inputs (flush inputs repeat)
+    ids = [c for c in calls if c['frame_ids'] and all(isinstance(v, int) for v in c['frame_ids'])]
+    fid_vs_output = Counter(c['frame_ids'][0] - src[c['call']] for c in ids
+                            if src[c['call']] is not None and src[c['call']] < k)
+    fid_vs_call = Counter(c['frame_ids'][-1] - c['call'] for c in ids)
+    distinct_ids = sorted({v for c in ids for v in c['frame_ids']})
     # depth d: every probe call from d on returns exactly input (call - d), and calls 0..d-1 return none of them
     depth = None
     if len(lags) == 1:
@@ -195,9 +213,11 @@ def summarize(rec, k):
     steady = probe[1:]   # first call carries one-off setup; excluded, and n says so
     first = calls[0]
     return {'ran': True, 'init_runtime_ret': rec['init_runtime_ret'],
-            'first_call': {k_: first.get(k_) for k_ in ('kind', 'all_zero', 'finite', 'matches', 'frame_id', 'values')},
+            'first_call': {k_: first.get(k_) for k_ in ('kind', 'all_zero', 'finite', 'matches', 'frame_ids', 'values')},
             'lags': dict(sorted(lags.items())), 'unattributed_probe_calls': unattributed, 'depth': depth,
-            'frame_id_minus_output_index': dict(fid_vs_output), 'frame_id_minus_call_index': dict(fid_vs_call),
+            'distinct_frame_ids': distinct_ids[:10], 'n_distinct_frame_ids': len(distinct_ids),
+            'output_frame_id_minus_output_index': dict(fid_vs_output),
+            'run_frame_id_minus_call_index': dict(fid_vs_call),
             'flush': flush,
             'wall_us_calls_1_to_k-1': stats('wall_ns', steady),
             'run_us_calls_1_to_k-1': stats('run_ns', steady),
@@ -221,6 +241,7 @@ def verdict(summaries):
 
 PASSES = (
     ('sync', dict(async_mode=False, get_frame_id=False)),
+    ('sync_frame_id', dict(async_mode=False, get_frame_id=True)),
     ('async_frame_id', dict(async_mode=True, get_frame_id=True)),
     ('async_frame_id_gap', dict(async_mode=True, get_frame_id=True, gap_s=0.02)),
     ('async_no_frame_id', dict(async_mode=True, get_frame_id=False)),
@@ -240,10 +261,12 @@ def probe(rknnlite_cls, model, base, reference, k=32, seed=21, flush_calls=3,
     out = {'schema': SCHEMA, 'k': k, 'seed': seed, 'flush_calls': flush_calls, 'atol': atol, 'rtol': rtol,
            'stored_reference_match': bool(np.allclose(refs[0], np.asarray(reference, np.float32).reshape(-1),
                                                        atol=atol, rtol=rtol)),
-           'ambiguous_reference_pairs': ambiguous_pairs(refs, atol, rtol), 'passes': {}, 'summaries': {}}
+           'attribution': 'bit-exact equality to the sync reference',
+           'ambiguous_reference_pairs': ambiguous_pairs(refs),
+           'tolerance_ambiguous_reference_pairs': tolerance_ambiguous_pairs(refs, atol, rtol),
+           'passes': {}, 'summaries': {}}
     for name, kw in PASSES:
-        rec = run_pass(rknnlite_cls, model, inputs[:-1], refs, flush_input=inputs[-1], flush_calls=flush_calls,
-                       atol=atol, rtol=rtol, **kw)
+        rec = run_pass(rknnlite_cls, model, inputs[:-1], refs, flush_input=inputs[-1], flush_calls=flush_calls, **kw)
         out['passes'][name] = rec
         out['summaries'][name] = summarize(rec, k)
     out['sync_control_depth_0'] = all(s.get('depth') == 0 for n, s in out['summaries'].items() if n.startswith('sync'))
@@ -277,6 +300,7 @@ def main():
     Path(a.out).write_text(json.dumps(result, indent=1))
     print(json.dumps({'verdict': result['verdict'], 'stored_reference_match': result['stored_reference_match'],
                       'ambiguous_reference_pairs': result['ambiguous_reference_pairs'],
+                      'tolerance_ambiguous_reference_pairs': result['tolerance_ambiguous_reference_pairs'],
                       'summaries': result['summaries']}, indent=1))
     print(f'wrote {a.out}')
 
