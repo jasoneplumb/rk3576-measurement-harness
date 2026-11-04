@@ -11,8 +11,8 @@ The pieces of the designed interface that the harness implements today:
   time.perf_counter_ns (CLOCK_MONOTONIC on Linux); a backend namespace is
   whatever clock a backend reports in. Stamps from different namespaces
   cannot be subtracted, and in artifacts every timestamp field is declared in
-  run.json's clock metadata (a documented convention, not frozen schema, until
-  #15's promotion checklist passes).
+  run.json's clock metadata (frozen schema as of multicontext-0.5: #15's
+  promotion checklist passed in full, docs/results-nonblocking-promotion.md).
 - capabilities: requested, accepted, rejected and unknown are recorded
   separately; a value the runtime does not report is unknown, never assumed.
 - request states: created -> prepared -> submitted -> completed -> collected,

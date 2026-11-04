@@ -21,8 +21,10 @@ capability negotiation and returning outputs.
 - **Non-blocking submission (#48):** implemented for ORT (`--nonblocking`,
   `session.run_async`, schema `multicontext-0.5`). RKNN's `async_mode` stays
   unexplored (#21), so RKNN contexts submit blocking only.
-- **Not frozen:** the clock-namespace metadata is a convention, not schema,
-  until #15's promotion checklist passes.
+- **Frozen schema (#48):** the clock-namespace metadata is frozen schema as of
+  `multicontext-0.5`. #15's promotion checklist passed in full
+  (`docs/results-nonblocking-promotion.md`). Changing the `clocks` block's
+  form needs a schema version bump.
 
 ## Findings that shaped this design
 
@@ -149,7 +151,7 @@ missing measurement is null with a reason, never zero.
   binary's `rknn_run` times (#18, #20) or STREAM's kernel times (#20) stay in
   their own named namespace, as those results already do.
 
-**`run.json` declaration (convention):**
+**`run.json` declaration (frozen schema as of `multicontext-0.5`):**
 ```json
 "clocks": {
   "engine":  {"namespace": "engine", "source": "time.perf_counter_ns",
@@ -251,6 +253,25 @@ The clock-namespace metadata becomes frozen schema only when **every** item of
 
 #15 evaluates the checklist with ORT contexts as the second backend under the
 same engine.
+
+**Outcome.**
+- **#49 (2026-10-27):** items 1, 2 and 4 passed; item 3 failed, because no
+  non-blocking submission existed. The metadata stayed a convention.
+- **#48 (2026-11-04, pre-registered in
+  `docs/preregistration-nonblocking-promotion.md`):** after ORT non-blocking
+  submission landed (#87), all four items passed over twelve run directories:
+  #49's RKNN and ORT blocking runs plus four ORT non-blocking runs.
+  `promote: YES`. Item 3 is met by **one** non-blocking backend, ORT; RKNN
+  submits blocking only (#21).
+
+**What is frozen** is the form of the `clocks` block:
+- each clock's `namespace`, `unit`, `sync` and `fields`, plus `scope` where a
+  clock is per context;
+- the rule that every timestamp field belongs to exactly one declared
+  namespace;
+- the engine namespace's fields, including the non-blocking boundaries.
+
+A later change to any of these is a new schema version, never a silent edit.
 
 ## Not in v0.1
 
