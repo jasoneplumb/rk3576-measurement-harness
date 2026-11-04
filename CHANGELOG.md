@@ -6,6 +6,75 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-04
+
+One measurement question closed, one schema frozen, and the streaming
+pipeline made observable.
+- **Method:** the session drift that bounds every cross-window power
+  comparison (#67) is closed as **irreducible at boundary 3 with this
+  instrument** — after three registered sessions it survives pinning the A72
+  governor and pinning both CPU clusters, and no regulator or USB power state
+  the board exposes tracks it. The **27.3 mW floor stands**.
+- **Engine:** non-blocking submission (ORT `run_async`) completes #15's
+  checklist, and the **clock-namespace metadata is now frozen schema** as of
+  `multicontext-0.5`.
+- **Observability:** the wake-word pipeline's evidence exports as
+  OpenTelemetry traces that reconstruct **16,568 of 16,568** board windows
+  exactly (#3, Stage 8).
+
+### Added
+- #67 session-drift investigation, three pre-registered board sessions, each
+  with its analyzer and tooling committed before any window:
+  - **Blocked drift session** (`docs/preregistration-drift.md`, PRs #69–#74):
+    a correlation study over #60's evidence, then 24 windows in A/B/B/A
+    blocks with instrumented marks. Blocking does **not** lower the floor
+    (measured floor 120.6 mW); the drift is concentrated in the continuous
+    arm A0; the A72 governor is nominated.
+  - **Governor-pin session** (`docs/preregistration-governor-pin.md`, PRs
+    #75–#78): A0 under `ondemand` vs `performance`. **`not_supported`** — the
+    pinned arm still wandered up to 154.8 mW; the governor is eliminated as
+    the sole source.
+  - **Power-path session** (`docs/preregistration-power-path.md`, PRs
+    #82–#85): both CPU policies pinned, the mark extended with every
+    regulator and USB runtime-PM counter. **`none_nominated`** — all 43
+    power-path covariates were constant across A0's windows while A0 spanned
+    216 mW.
+  - `scripts/cpu_pin_board.sh` pins both cpufreq policies and restores each
+    governor **and its ondemand tunables**; `scripts/power_path_mark.py`
+    extends the instrumented mark; `--nonblocking`, `GOV_CMD` and `PIN_CMD`
+    hooks in the session driver.
+- Non-blocking engine submission (#48, PR #87): `multicontext_experiment.py
+  --nonblocking` (ORT `run_async`; RKNN refused, #21), four engine-namespace
+  boundaries per request, schema `multicontext-0.5`. Promotion re-evaluated
+  under pre-registration (`docs/preregistration-nonblocking-promotion.md`,
+  #88; results `docs/results-nonblocking-promotion.md`, #89): all four items
+  pass over twelve run directories.
+- Stage 8 OpenTelemetry export (#3, PRs #90–#92): `live_eval.py` records
+  exact stage instants and a declared monotonic→epoch offset;
+  `scripts/otel_export.py` writes OTLP/JSON traces and verifies exact
+  reconstruction (`docs/results-kws-stage8-otel.md`).
+- `package_evidence` accepts a source root, unverified directories and extra
+  files (#79, PR #80).
+
+### Changed
+- **Clock-namespace metadata is frozen schema** as of `multicontext-0.5`
+  (`docs/design-engine-interface.md`); changing the `clocks` block's form
+  now needs a schema version bump.
+- **Dependency:** `opentelemetry-proto==1.27.0` (the newest release that
+  accepts the pinned `protobuf==4.25.4`). The container image was rebuilt;
+  the previous image is kept as `rkbase:pre-otel-ecd5df33` because earlier
+  results cite its ID.
+- `docs/design-wake-word-slice.md`: roadmap row 8 is done; Stage 7 and
+  boundaries 1–2 remain, both hardware-gated.
+
+### Fixed
+- ALSA cards are addressed by card ID, never by number (#81, PR #86): the
+  board renumbered its cards, so `hw:1,0` opened HDMI. A regression test
+  guards against numeric card references.
+- The governor-pin session showed that writing `scaling_governor` resets
+  `ondemand`'s tunables and that a name-only restore leaves kernel defaults
+  behind; `cpu_pin_board.sh` restores the tunables, verified on the board.
+
 ## [0.11.0] - 2026-10-31
 
 Three pre-registered board experiments answered, and a method correction that
@@ -832,7 +901,8 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.8.0...v0.9.0
