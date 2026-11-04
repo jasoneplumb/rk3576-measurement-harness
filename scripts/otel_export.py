@@ -54,8 +54,11 @@ from live_eval import STAGES    # the one definition of the stage order (Stage 8
 SERVICE = 'rk3576-measurement-harness.live_eval'
 SCOPE = 'scripts/otel_export.py'
 ID_FIELDS = ('traceId', 'spanId', 'parentSpanId')
-RESOURCE_KEYS = ('git_commit', 'git_dirty', 'backend', 'runtime', 'runtime_version', 'model_sha256',
-                 'windows_sha256', 'mode', 'source', 'stream', 'burst_ms')
+# the run's provenance, copied onto the trace resource: commit + dirty flag, container image,
+# runtime, and every recorded input/output/tool SHA256 (CLAUDE.md's provenance rule)
+RESOURCE_KEYS = ('git_commit', 'git_dirty', 'container_image', 'backend', 'runtime', 'runtime_version',
+                 'model_sha256', 'wav_sha256', 'stream_wav_sha256', 'params_sha256', 'capture_binary_sha256',
+                 'script_sha256', 'windows_sha256', 'mode', 'source', 'stream', 'burst_ms')
 
 
 class ExportError(RuntimeError):
