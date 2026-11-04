@@ -130,6 +130,12 @@ class Export(unittest.TestCase):
         with self.assertRaisesRegex(ox.ExportError, 'not ordered'):
             self.export(windows=rev)
 
+    def test_verify_refuses_unverifiable_evidence_cleanly(self):
+        meta, rows, otlp = self.export()
+        ok, report = ox.verify({**meta, 'epoch_offset': None}, rows, otlp)
+        self.assertFalse(ok)
+        self.assertIn('no epoch_offset', report['problems'][0])
+
     def test_cli_round_trip(self):
         with tempfile.TemporaryDirectory() as t:
             d = run_dir(t, self.windows)

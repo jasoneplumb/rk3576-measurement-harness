@@ -187,6 +187,10 @@ def _attrs(holder):
 def verify(meta, windows, otlp):
     """Reconstructs every window's timeline from the OTLP and compares it with
     the JSONL exactly. Returns (ok, report)."""
+    try:
+        check_exportable(meta, windows)        # the evidence must be exportable to be verifiable
+    except ExportError as err:
+        return False, {'problems': [str(err)]}
     problems = []
     req = from_otlp_json(otlp)
     if len(req.resource_spans) != 1 or len(req.resource_spans[0].scope_spans) != 1:
