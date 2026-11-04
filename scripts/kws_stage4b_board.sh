@@ -49,11 +49,11 @@ MODEL=artifacts/kws_logits_rk3576.rknn
 WAV=artifacts/kws_stage4/eval_stream.wav
 PY=.venv/bin/python
 OUT=results_board_kws_stage4b
-CARD=1
+CARD=rockchipes8388   # ALSA card ID, not a number: enumeration order changes per boot (#81)
 GUARD_PERIOD=10
 AUDIO_UNITS="pipewire.socket pipewire-pulse.socket pipewire.service pipewire-pulse.service wireplumber.service"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1   # single-threaded front end, as Stages 3-4
-# the loopback channel's mono views over the 2-channel hw:1,0 (capture/es8388_loopback.conf)
+# the loopback channel's mono views over the 2-channel ES8388 PCM (capture/es8388_loopback.conf)
 export ALSA_CONFIG_PATH="/usr/share/alsa/alsa.conf:$(pwd)/capture/es8388_loopback.conf"
 
 # Mixer states: one "control|value" per line, value as `amixer cget` prints it
@@ -113,7 +113,7 @@ mixer_guard() {   # $1: spec, $2: log; re-asserts any control that changed
 }
 
 loopback_disable() {  # $1: level-check JSON; Disable only takes effect while the SAI runs
-  arecord -q -D hw:1,0 -f S16_LE -r 16000 -c 2 -d 2 /dev/null < /dev/null &
+  arecord -q -D "hw:CARD=$CARD,DEV=0" -f S16_LE -r 16000 -c 2 -d 2 /dev/null < /dev/null &
   rec=$!
   sleep 0.5
   amixer -q -c "$CARD" cset "name=SAI1 SDI0 Loopback Switch" 1
@@ -123,7 +123,7 @@ loopback_disable() {  # $1: level-check JSON; Disable only takes effect while th
 }
 
 snapshot() {      # $1: dir, $2: tag
-  for c in 1 2; do amixer -c "$c" contents > "$1/mixer_card${c}_$2.txt" 2>&1 || true; done
+  for c in "$CARD" Array; do amixer -c "$c" contents > "$1/mixer_card${c}_$2.txt" 2>&1 || true; done
   { date -u +%FT%TZ; systemctl --user list-units --all --no-pager $AUDIO_UNITS 2>&1 || true
     echo '# remaining audio daemons (user pid comm)'
     ps -eo user:20,pid,comm | grep -E '[p]ipewire|[w]ireplumber' || true; } > "$1/audio_daemons_$2.txt"
@@ -164,13 +164,13 @@ end() {           # $1: results dir
   GUARD_PID=
 }
 
-probe() {         # $1: label, then loopback_probe.py options (default PCMs: raw hw:1,0)
+probe() {         # $1: label, then loopback_probe.py options (default PCMs: the raw ES8388 PCM)
   label=$1
   shift
   $PROBE --mode probe --label "$label" --out "$DIR/$label" "$@"
 }
 
-level() {         # $1: label, then loopback_probe.py options (default: raw hw:1,0, mono)
+level() {         # $1: label, then loopback_probe.py options (default: the raw ES8388 PCM, mono)
   label=$1
   shift
   $PROBE --mode level --label "$label" --seconds 2 --out "$DIR/$label.json" "$@"
@@ -221,7 +221,7 @@ $LOOPBACK_OFF"
 $LOOPBACK"
     echo "channel: wired digital loopback (SAI1 SDO0 -> SDI0, one clock domain, no sound; not acoustic)" \
       > "$DIR/channel.txt"
-    probe preflight --capture-device es8388_lb_capture --play-device es8388_lb_play --start 30 --mixer-cards 1
+    probe preflight --capture-device es8388_lb_capture --play-device es8388_lb_play --start 30 --mixer-cards "$CARD"
     grep -q '"faithful": true' "$DIR/preflight/probe.json" || { echo "FAIL: pre-flight probe not faithful" >&2; exit 1; }
     $LIVE $RUN --source alsa --device es8388_lb_capture --seconds 780 --save-pcm --out "$DIR" &
     LIVE_PID=$!
@@ -274,7 +274,7 @@ $LOOPBACK"
     probe off_idle_c2_p2 $C2 $P2
     loopback_disable "$DIR/adc_after_active_disable.json"
     probe off_active_c2_p2 $C2 $P2
-    XVF="--capture-device hw:2,0 --channels 2 --play-device es8388_lb_play"
+    XVF="--capture-device hw:CARD=Array,DEV=0 --channels 2 --play-device es8388_lb_play"
     probe xvf_speech_30 $XVF --start 30
     probe xvf_speech_450 $XVF --start 450
     probe xvf_pink_92 $XVF --start 92.3 --seconds 2
