@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 import numpy as np
 
-from live_eval import (FLAG_CLIPPED, FLAG_DISCONTINUITY, FLAG_NO_ANCHOR, FRAME, RECORD, REC_EVENT, REC_FRAME,
+from live_eval import (EPOCH_OFFSET_SAMPLES, FLAG_CLIPPED, FLAG_DISCONTINUITY, FLAG_NO_ANCHOR, FRAME, RECORD,
+                       REC_EVENT, REC_FRAME, STAGES, epoch_offset,
                        WINDOWS, Pipeline, align_playback, alignment_accepted, burst_records, burst_summary,
                        by_frequency, capture_instant_ns, capture_loop, clock_fit, compare_playback, compare_windows,
                        detector_step, due_windows, exactness, level_dbfs, loss_accounting, map_segments,
@@ -442,6 +443,48 @@ class BurstSummary(unittest.TestCase):
         s = burst_summary([{'burst': b} for b in (1, 1, 1, 2, 3, 3)])
         self.assertEqual(s, {'bursts': 3, 'windows_per_burst': {'median': 2.0, 'min': 1, 'max': 3}})
         self.assertIsNone(burst_summary([{'burst': None}]))
+
+
+class StageBounds(unittest.TestCase):
+    """Stage 8 (#3): each window records the instants behind its stage durations,
+    so a trace can place every stage exactly."""
+
+    def test_bounds_are_the_instants_behind_the_durations(self):
+        rows = BurstInvariance.run_loop(stream_bytes(80), 0)
+        for r in rows:
+            b = r['stage_bounds_ns']
+            self.assertEqual(len(b), len(STAGES) + 1)
+            self.assertTrue(all(isinstance(t, int) for t in b))
+            self.assertEqual(b, sorted(b))
+            for i, stage in enumerate(STAGES):
+                self.assertEqual(r[f'{stage}_us'], (b[i + 1] - b[i]) / 1000, stage)
+            self.assertEqual(r['total_us'], (b[-1] - b[0]) / 1000)
+            self.assertGreaterEqual(r['t_decision_ns'], b[-1])     # decision stamped after the last stage
+
+    def test_silent_window_skips_three_stages(self):
+        data = b''.join(frame_bytes(k * FRAME, t_acq=10_000 + k) for k in range(80))   # all-zero audio
+        rows = BurstInvariance.run_loop(data, 0)
+        self.assertTrue(rows)
+        for r in rows:
+            b = r['stage_bounds_ns']
+            self.assertEqual(r['peak'], 0)
+            self.assertEqual(b[2], b[3])
+            self.assertEqual(b[3], b[4])
+
+
+class EpochOffset(unittest.TestCase):
+    def test_midpoint_and_tightest_bracket(self):
+        mono = iter([100, 130, 200, 210, 300, 360])         # brackets of 30, 10, 60 ns
+        wall = iter([1_000_115, 1_000_204, 1_000_335])
+        o = epoch_offset(3, wall=lambda: next(wall), mono=lambda: next(mono))
+        self.assertEqual([x['uncertainty_ns'] for x in o['samples']], [15, 5, 30])
+        self.assertEqual((o['offset_ns'], o['uncertainty_ns']), (1_000_204 - 205, 5))
+
+    def test_real_clocks(self):
+        o = epoch_offset()
+        self.assertEqual(len(o['samples']), EPOCH_OFFSET_SAMPLES)
+        self.assertGreater(o['offset_ns'], 0)
+        self.assertLess(o['uncertainty_ns'], 1_000_000)
 
 
 if __name__ == '__main__':

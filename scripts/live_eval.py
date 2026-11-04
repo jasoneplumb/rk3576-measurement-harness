@@ -84,6 +84,9 @@ FLAG_DISCONTINUITY, FLAG_CLIPPED, FLAG_SILENT, FLAG_NO_ANCHOR = 1, 2, 4, 256
 EVENT_KINDS = {1: 'QUEUE_OVERFLOW', 2: 'DISCONTINUITY', 3: 'ADAPTER_FAULT'}
 CAPTURE_BIN = Path('artifacts/ea_capture')
 CAPTURE_PROVENANCE = Path('artifacts/ea_capture.provenance.json')
+# Stage 8 (#3): each window's stage boundaries, in order; stage_bounds_ns has len(STAGES) + 1 instants
+STAGES = ('ring', 'preprocess', 'mfcc', 'inference', 'postprocess')
+EPOCH_OFFSET_SAMPLES = 9
 # ALSA cards by card ID, never by number: enumeration order changes per boot (#81).
 ES8388_CARD = 'rockchipes8388'
 ES8388_PCM = f'hw:CARD={ES8388_CARD},DEV=0'
@@ -565,7 +568,8 @@ class Pipeline:
                 'score': score, 'class': cls, 'state': state, 'decision': fire,
                 'ring_us': (t1 - t0) / 1000, 'preprocess_us': (t2 - t1) / 1000, 'mfcc_us': (t3 - t2) / 1000,
                 'inference_us': (t4 - t3) / 1000, 'postprocess_us': (t5 - t4) / 1000,
-                'total_us': (t5 - t0) / 1000, 't_decision_ns': t_decision}
+                'total_us': (t5 - t0) / 1000, 't_decision_ns': t_decision,
+                'stage_bounds_ns': [t0, t1, t2, t3, t4, t5]}     # Stage 8: the instants behind the *_us
 
 
 def capture_loop(proc, out, pipeline=None, save_pcm=None, burst_ms=0):
@@ -630,11 +634,31 @@ def capture_loop(proc, out, pipeline=None, save_pcm=None, burst_ms=0):
     return n_frames, n_windows, events
 
 
+def epoch_offset(n=EPOCH_OFFSET_SAMPLES, wall=time.time_ns, mono=time.monotonic_ns):
+    """Stage 8 (#3): the declared mapping from CLOCK_MONOTONIC to Unix-epoch ns,
+    offset = wall - monotonic. Each sample brackets one wall read between two
+    monotonic reads; its offset is taken at the bracket's midpoint and half the
+    bracket is its uncertainty. The tightest sample is the estimate. Used only to
+    give OTLP spans epoch times; never used in any analysis here."""
+    samples = []
+    for _ in range(n):
+        m0 = mono()
+        w = wall()
+        m1 = mono()
+        samples.append({'offset_ns': w - (m0 + m1) // 2, 'uncertainty_ns': (m1 - m0 + 1) // 2})
+    best = min(samples, key=lambda x: x['uncertainty_ns'])
+    return {'offset_ns': best['offset_ns'], 'uncertainty_ns': best['uncertainty_ns'], 'samples': samples}
+
+
 def run(a):
     requested, allowed = pin(a)
     clock = time.get_clock_info('monotonic')
     if 'CLOCK_MONOTONIC' not in clock.implementation:
         raise SystemExit(f'FAIL: time.monotonic_ns is {clock.implementation}, not CLOCK_MONOTONIC')
+    perf = time.get_clock_info('perf_counter')
+    if perf.implementation != clock.implementation:
+        # stage_bounds_ns (perf_counter_ns) and t_decision_ns (monotonic_ns) must be one clock (Stage 8)
+        raise SystemExit(f'FAIL: time.perf_counter_ns is {perf.implementation}, not {clock.implementation}')
     stream = None
     if a.source == 'wav' and a.stream:
         stream = json.loads(STREAMS_JSON.read_text())['streams'][a.stream]
@@ -658,6 +682,7 @@ def run(a):
     res_pre = residency_snapshot(pids=[os.getpid()])     # after warm-up, before capture starts
     proc = subprocess.Popen(capture_command(a, out / CAPTURE_META), stdout=subprocess.PIPE, bufsize=0)
     child_cpus = proc_cpus(proc.pid)
+    offset_start = epoch_offset()
     t_start = time.monotonic_ns()
     try:
         pipe_bytes = pipe_capacity(proc.stdout.fileno())
@@ -676,6 +701,7 @@ def run(a):
             proc.terminate()
         code = proc.wait()
     t_end = time.monotonic_ns()
+    offset_end = epoch_offset()
     if code:
         raise SystemExit(f'FAIL: ea_capture exited {code}; see {out / CAPTURE_META}')
     capture_meta = json.loads((out / CAPTURE_META).read_text())
@@ -698,6 +724,14 @@ def run(a):
             'residency_delta': residency_delta(res_pre, res_post),
             'window_samples': WINDOW, 'hop_samples': HOP, 'frame_samples': FRAME, 'ring_capacity': RING_CAPACITY,
             'warmup_calls': a.warmup if pipeline else 0,
+            'stage_bounds': {'field': 'windows.jsonl stage_bounds_ns', 'stages': list(STAGES),
+                             'clock': 'CLOCK_MONOTONIC (time.perf_counter_ns, asserted at start)',
+                             'note': 'len(stages) + 1 instants; stage i spans [i, i + 1]; when a window '
+                                     'is silent (peak 0) preprocess, mfcc and inference are skipped '
+                                     'and have zero length'} if pipeline else None,
+            'epoch_offset': {'definition': 'time.time_ns() - CLOCK_MONOTONIC, ns; a declared mapping for '
+                                           'OTLP export (Stage 8), never used in any analysis',
+                             'start': offset_start, 'end': offset_end},
             'params_file': str(PARAMS) if params else None, 'params_sha256': sha(PARAMS) if params else None,
             'parameters': params, 'backend': a.backend if pipeline else None,
             'runtime': getattr(backend, 'runtime', None), 'runtime_version': getattr(backend, 'runtime_version', None),
