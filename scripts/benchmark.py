@@ -31,6 +31,20 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def mapped_runtime_library():
+    """The librknnrt this process actually mapped, hashed; None if not mapped.
+    The pip package version does not identify it (RKNNLite hard-loads
+    /usr/lib/librknnrt.so), so the mapping is the record."""
+    try:
+        for line in Path('/proc/self/maps').read_text().splitlines():
+            if 'librknnrt' in line:
+                p=line.split()[-1]
+                return {'path':p,'sha256':sha(p)}
+    except Exception:
+        pass
+    return None
+
+
 def git_provenance():
     """Best-effort git commit + dirty state; None fields when git/.git unavailable."""
     import subprocess
@@ -263,17 +277,7 @@ class RknnBackend:
         if ret!=0: raise RuntimeError(f'RKNN load_rknn: {ret}')
         ret=self.rt.init_runtime(core_mask=mask)
         if ret!=0: raise RuntimeError(f'RKNN init_runtime: {ret}; verify driver/runtime')
-        # The pip package version does not identify the loaded librknnrt (RKNNLite
-        # hard-loads /usr/lib/librknnrt.so); record the actually mapped library.
-        self.runtime_library=None
-        try:
-            for line in Path('/proc/self/maps').read_text().splitlines():
-                if 'librknnrt' in line:
-                    p=line.split()[-1]
-                    self.runtime_library={'path':p,'sha256':sha(p)}
-                    break
-        except Exception:
-            pass
+        self.runtime_library=mapped_runtime_library()
     def _run(self,x):
         result=self.rt.inference(inputs=[x], data_format=['nchw'])
         if result is None: raise RuntimeError('RKNN inference returned None')

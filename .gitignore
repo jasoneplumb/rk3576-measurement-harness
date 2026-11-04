@@ -49,3 +49,4 @@ results_process*
 ssh-radxa.sh
 results_kws*
 results_board_kws*
+results_rknn_async*
