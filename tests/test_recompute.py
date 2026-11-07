@@ -43,6 +43,92 @@ def make_results(tmpdir, iterations=7, repeats=3):
     return d
 
 
+def rewrite_summary(d, edit):
+    summary = json.loads((d / 'ort_summary.json').read_text())
+    edit(summary)
+    (d / 'ort_summary.json').write_text(json.dumps(summary))
+
+
+class TestPercentilesSchema14(unittest.TestCase):
+    """#99: p90/p99 are published and independently recomputed; summaries
+    written before schema 1.4 stay valid without them."""
+
+    def test_stdlib_matches_numpy_at_small_n(self):
+        for vals in ([5.0], [3.0, 1.0], [9.0, 1.0, 4.0, 4.0, 7.0, 2.0, 8.0],
+                     [float(v) for v in range(200)]):
+            mine = recompute_summary.stats(vals)
+            theirs = benchmark.percentiles(vals)
+            for key in ('median_us', 'p90_us', 'p95_us', 'p99_us'):
+                self.assertTrue(recompute_summary.close(mine[key], theirs[key]), (vals, key))
+
+    def test_reports_carry_p90_p99(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp)
+            stages = json.loads((d / 'ort_summary.json').read_text())['run_reports'][0]['stages']
+            for stage in recompute_summary.STAGES:
+                self.assertIn('p90_us', stages[stage])
+                self.assertIn('p99_us', stages[stage])
+
+    def test_legacy_summary_without_new_keys_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp)
+
+            def strip(summary):
+                summary['schema_version'] = '1.3'
+                for report in summary['run_reports']:
+                    for stage in report['stages'].values():
+                        stage.pop('p90_us'); stage.pop('p99_us')
+            rewrite_summary(d, strip)
+            ok, mismatches = recompute_summary.verify(d)
+            self.assertTrue(ok, mismatches)
+
+    def test_schema_14_missing_p90_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp)
+
+            def drop(summary):
+                summary['schema_version'] = '1.4'
+                summary['percentile_basis'] = benchmark.percentile_basis(summary['iterations'])
+                summary['run_reports'][0]['stages']['inference_us'].pop('p90_us')
+            rewrite_summary(d, drop)
+            ok, mismatches = recompute_summary.verify(d)
+            self.assertFalse(ok)
+            self.assertTrue(any('p90_us' in m for m in mismatches), mismatches)
+
+    def test_tampered_p90_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp)
+            rewrite_summary(d, lambda s: s['run_reports'][1]['stages']['total_us'].__setitem__(
+                'p90_us', s['run_reports'][1]['stages']['total_us']['p90_us'] + 1.0))
+            ok, mismatches = recompute_summary.verify(d)
+            self.assertFalse(ok)
+            self.assertTrue(any('total_us.p90_us' in m for m in mismatches), mismatches)
+
+    def test_schema_14_requires_percentile_basis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp)
+            rewrite_summary(d, lambda s: s.__setitem__('schema_version', '1.4'))
+            ok, mismatches = recompute_summary.verify(d)
+            self.assertFalse(ok)
+            self.assertTrue(any('percentile_basis' in m for m in mismatches), mismatches)
+
+    def test_percentile_basis_must_match_iterations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = make_results(tmp)
+
+            def wrong(summary):
+                summary['schema_version'] = '1.4'
+                summary['percentile_basis'] = benchmark.percentile_basis(summary['iterations'] + 1)
+            rewrite_summary(d, wrong)
+            ok, mismatches = recompute_summary.verify(d)
+            self.assertFalse(ok)
+            self.assertTrue(any('samples_per_run' in m for m in mismatches), mismatches)
+
+    def test_percentile_basis_reference_size(self):
+        self.assertFalse(benchmark.percentile_basis(200)['reaches_reference_sample_size'])
+        self.assertTrue(benchmark.percentile_basis(1024)['reaches_reference_sample_size'])
+
+
 class TestRecompute(unittest.TestCase):
     def test_agrees_with_harness_statistics(self):
         with tempfile.TemporaryDirectory() as tmp:

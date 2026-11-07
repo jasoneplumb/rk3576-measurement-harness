@@ -17,7 +17,7 @@ import numpy as np
 
 from engine import UNKNOWN, capability, outputs_from, single_output
 
-SCHEMA_VERSION = '1.3'  # 1.3 adds cpus_requested/allowed, cpufreq_pre/post, optional per-call placement
+SCHEMA_VERSION = '1.4'  # 1.4 adds p90_us/p99_us per stage and percentile_basis; 1.3 adds cpus_requested/allowed, cpufreq_pre/post, optional per-call placement
 STAGES = ('preprocess_us', 'inference_us', 'postprocess_us', 'total_us')
 # Single source of truth for default tolerances; reference_oracle.py imports
 # these so the justification can never describe a tolerance the harness
@@ -340,9 +340,25 @@ def load_tolerance_basis(backend, path='artifacts/tolerance_justification.json',
 
 def percentiles(v):
     a=np.asarray(v,dtype=np.float64)
-    return {'median_us':float(np.percentile(a,50)), 'p95_us':float(np.percentile(a,95)),
+    return {'median_us':float(np.percentile(a,50)), 'p90_us':float(np.percentile(a,90)),
+            'p95_us':float(np.percentile(a,95)), 'p99_us':float(np.percentile(a,99)),
             'min_us':float(np.min(a)), 'max_us':float(np.max(a)),
             'mean_us':float(np.mean(a)), 'stddev_us':float(np.std(a,ddof=1)) if len(a)>1 else None}
+
+
+MLPERF_SINGLESTREAM_MIN_QUERIES = 1024  # early MLPerf Inference SingleStream minimum; a reference size, not a compliance claim
+
+
+def percentile_basis(iterations):
+    """How the per-run percentiles were formed, stated in the summary so a reader
+    never has to infer it. p99 at the 200-iteration default rests on the top two
+    or three samples of a run."""
+    return {'samples_per_run':iterations,
+            'method':'linear interpolation (numpy.percentile default), per run',
+            'reference_sample_size':MLPERF_SINGLESTREAM_MIN_QUERIES,
+            'reaches_reference_sample_size':iterations>=MLPERF_SINGLESTREAM_MIN_QUERIES,
+            'note':('p90 is reported for comparison with MLPerf SingleStream conventions; this harness '
+                    'is not MLPerf LoadGen and no run is an MLPerf result')}
 
 
 def timed_iteration(backend, x):
@@ -474,6 +490,7 @@ def main():
               'model_file':a.model,'model_sha256':sha(a.model),
               'input_sha256':sha(a.input),'reference_sha256':sha(a.reference),
               'warmup':a.warmup,'iterations':a.iterations,'repeats':a.repeats,
+              'percentile_basis':percentile_basis(a.iterations),
               'clock':'time.perf_counter_ns','clock_info':str(time.get_clock_info('perf_counter')),
               'atol':a.atol,'rtol':a.rtol,'tolerance_basis':tolerance_basis,
               'all_correct':all_correct,

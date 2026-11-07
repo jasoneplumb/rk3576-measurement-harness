@@ -42,7 +42,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host mobilenetv2-corpus mobilenetv2-i8 mobilenetv2-refs mobilenetv2-contract mobilenetv2-analyze kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build clean
+.PHONY: build model bench bench-repeat bench-1024 validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host mobilenetv2-corpus mobilenetv2-i8 mobilenetv2-refs mobilenetv2-contract mobilenetv2-analyze kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -55,6 +55,9 @@ bench: ## 30 warmup + 200 iterations x 3 runs -> results/
 
 bench-repeat: ## Independent repeat -> results_repeat/
 	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/benchmark.py --backend ort --out results_repeat
+
+bench-1024: ## 30 warmup + 1024 iterations x 3 runs (MLPerf SingleStream-sized, NOT an MLPerf result) -> results_1024/
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/benchmark.py --backend ort --iterations 1024 --out results_1024
 
 validate: ## Offline static checks (no numpy/onnx required)
 	python3 scripts/validate_bundle.py
