@@ -129,6 +129,58 @@ class TestPercentilesSchema14(unittest.TestCase):
         self.assertTrue(benchmark.percentile_basis(1024)['reaches_reference_sample_size'])
 
 
+class TestMemoryFootprint(unittest.TestCase):
+    """#100: process peak memory is recorded once after the run and verified from schema 1.5."""
+
+    def test_reads_vmhwm_and_model_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            status = Path(tmp) / 'status'
+            status.write_text('Name:\tpython3\nVmPeak:\t  900 kB\nVmHWM:\t  4321 kB\nVmRSS:\t 100 kB\n')
+            model = Path(tmp) / 'm.onnx'
+            model.write_bytes(b'x' * 37)
+            fp = benchmark.memory_footprint([str(model), None, str(Path(tmp) / 'absent')], status=str(status))
+            self.assertEqual(fp['peak_rss_kib'], 4321)
+            self.assertEqual(fp['model_bytes'], {str(model): 37})
+            self.assertGreater(fp['ru_maxrss_kib'], 0)
+
+    def test_missing_proc_gives_null_not_a_guess(self):
+        fp = benchmark.memory_footprint([], status='/nonexistent/status')
+        self.assertIsNone(fp['peak_rss_kib'])
+
+    def _schema15(self, tmp, fp):
+        d = make_results(tmp)
+
+        def edit(summary):
+            summary['schema_version'] = '1.5'
+            summary['percentile_basis'] = benchmark.percentile_basis(summary['iterations'])
+            if fp is not None:
+                summary['memory_footprint'] = fp
+        rewrite_summary(d, edit)
+        return recompute_summary.verify(d)
+
+    def test_schema_15_with_footprint_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, mismatches = self._schema15(tmp, benchmark.memory_footprint([]))
+            self.assertTrue(ok, mismatches)
+
+    def test_schema_15_requires_footprint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, mismatches = self._schema15(tmp, None)
+            self.assertFalse(ok)
+            self.assertTrue(any('memory_footprint' in m for m in mismatches), mismatches)
+
+    def test_schema_15_rejects_bad_peak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, mismatches = self._schema15(tmp, {'peak_rss_kib': -5})
+            self.assertFalse(ok)
+            self.assertTrue(any('peak_rss_kib' in m for m in mismatches), mismatches)
+
+    def test_schema_15_accepts_null_peak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, mismatches = self._schema15(tmp, {'peak_rss_kib': None})
+            self.assertTrue(ok, mismatches)
+
+
 class TestRecompute(unittest.TestCase):
     def test_agrees_with_harness_statistics(self):
         with tempfile.TemporaryDirectory() as tmp:

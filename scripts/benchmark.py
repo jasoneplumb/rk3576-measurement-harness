@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import platform
+import resource
+import sys
 import threading
 import time
 import uuid
@@ -17,7 +19,7 @@ import numpy as np
 
 from engine import UNKNOWN, capability, outputs_from, single_output
 
-SCHEMA_VERSION = '1.4'  # 1.4 adds p90_us/p99_us per stage and percentile_basis; 1.3 adds cpus_requested/allowed, cpufreq_pre/post, optional per-call placement
+SCHEMA_VERSION = '1.5'  # 1.5 adds memory_footprint; 1.4 adds p90_us/p99_us per stage and percentile_basis; 1.3 adds cpus_requested/allowed, cpufreq_pre/post, optional per-call placement
 STAGES = ('preprocess_us', 'inference_us', 'postprocess_us', 'total_us')
 # Single source of truth for default tolerances; reference_oracle.py imports
 # these so the justification can never describe a tolerance the harness
@@ -346,6 +348,28 @@ def percentiles(v):
             'mean_us':float(np.mean(a)), 'stddev_us':float(np.std(a,ddof=1)) if len(a)>1 else None}
 
 
+def memory_footprint(model_paths=(), status='/proc/self/status'):
+    """Process-level peak memory, read ONCE after the measured region (never inside it).
+    VmHWM is the peak resident set since process start, so it includes the interpreter,
+    NumPy, the runtime libraries and model load. Buffers the RKNN driver allocates outside
+    the process (DMA heap / CMA) are not in it: RKNNLite 2.3.2 has no context-memory query and
+    the rk3576 kernel's rknpu debugfs has no mm node (checked 2026-11-07), so they stay NOT measured."""
+    hwm=None
+    try:
+        for line in Path(status).read_text().splitlines():
+            if line.startswith('VmHWM:'):
+                hwm=int(line.split()[1])                    # kB in /proc, i.e. KiB
+    except (OSError,ValueError,IndexError):
+        pass
+    ru=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    ru_kib=ru//1024 if sys.platform=='darwin' else ru        # Linux reports KiB, macOS bytes
+    return {'peak_rss_kib':hwm,'ru_maxrss_kib':ru_kib,
+            'source':f'{status} VmHWM; getrusage(RUSAGE_SELF).ru_maxrss as a cross-check',
+            'model_bytes':{str(m):Path(m).stat().st_size for m in model_paths if m and Path(m).is_file()},
+            'covers':'peak resident set of this process since start (interpreter, NumPy, runtime, model load)',
+            'not_covered':'NPU / DMA-heap / CMA buffers allocated by the driver outside the process RSS'}
+
+
 MLPERF_SINGLESTREAM_MIN_QUERIES = 1024  # early MLPerf Inference SingleStream minimum; a reference size, not a compliance claim
 
 
@@ -467,6 +491,7 @@ def main():
                                      a.warmup,a.iterations,a.repeats,a.atol,a.rtol,trace,placement)
     finally: backend.close()
     load_post,freq_post=loadavg(),cpufreq_snapshot()
+    footprint=memory_footprint([a.model])                   # once, after the measured loop
     all_correct=all(r['correct'] for r in rows)
     medians=[r['stages']['inference_us']['median_us'] for r in reports]
     metadata={'schema_version':SCHEMA_VERSION,'utc':datetime.now(timezone.utc).isoformat(),
@@ -491,6 +516,7 @@ def main():
               'input_sha256':sha(a.input),'reference_sha256':sha(a.reference),
               'warmup':a.warmup,'iterations':a.iterations,'repeats':a.repeats,
               'percentile_basis':percentile_basis(a.iterations),
+              'memory_footprint':footprint,
               'clock':'time.perf_counter_ns','clock_info':str(time.get_clock_info('perf_counter')),
               'atol':a.atol,'rtol':a.rtol,'tolerance_basis':tolerance_basis,
               'all_correct':all_correct,
@@ -513,6 +539,8 @@ def main():
                                                if placement else 'NOT recorded'),
                           'npu_execution':'NOT independently observed',
                           'memory_bandwidth':'NOT measured',
+                          'memory_footprint':('process peak RSS (VmHWM), read once after the measured loop; '
+                                              'NPU/DMA/CMA buffers outside the process NOT measured'),
                           'power':'NOT measured','thermal':'NOT measured'},
               'uncertainty_notes':['No clock calibration or confidence interval claimed',
                                    'Wall-clock measurements include Python/OS jitter',
