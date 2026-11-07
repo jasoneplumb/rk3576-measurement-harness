@@ -43,7 +43,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmark import (OrtBackend, RknnBackend, cpufreq_snapshot, git_provenance, host_provenance, loadavg,
-                       percentiles, pin, resolved_packages, sha)
+                       memory_footprint, percentiles, pin, resolved_packages, sha)
 from fp16_output_stage import softmax
 from mfcc import SAMPLE_RATE, MfccFrontEnd, waveform
 from pipeline_eval import MFCC_SOURCE, STAGE2
@@ -714,7 +714,8 @@ def run(a):
             'container_image': os.environ.get('CONTAINER_IMAGE'),
             'container_image_id': os.environ.get('CONTAINER_IMAGE_ID') or None,
             'resolved_packages': resolved_packages(), 'host': host_provenance(),
-            'loadavg_pre': load_pre, 'loadavg_post': loadavg()}
+            'loadavg_pre': load_pre, 'loadavg_post': loadavg(),
+            'memory_footprint': memory_footprint([a.model])}  # once, after the stream
     (out / ROWS).write_text(''.join(json.dumps(r) + '\n' for r in rows))
     meta['rows_sha256'] = sha(out / ROWS)
     (out / RUN).write_text(json.dumps(meta, indent=2) + '\n')

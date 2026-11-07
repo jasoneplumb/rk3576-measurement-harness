@@ -68,7 +68,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmark import (OrtBackend, RknnBackend, cpufreq_snapshot, git_provenance, host_provenance, loadavg,
-                       parse_cpu_list, percentiles, pin, resolved_packages, sha)
+                       memory_footprint, parse_cpu_list, percentiles, pin, resolved_packages, sha)
 from fp16_output_stage import softmax
 from mfcc import SAMPLE_RATE, MfccFrontEnd, waveform
 from pipeline_eval import MFCC_SOURCE, STAGE2
@@ -753,7 +753,8 @@ def run(a):
             'script_sha256': sha(__file__), 'numpy_version': np.__version__, **git_provenance(),
             'container_image': os.environ.get('CONTAINER_IMAGE'),
             'resolved_packages': resolved_packages(), 'host': host_provenance(),
-            'loadavg_pre': load_pre, 'loadavg_post': loadavg()}
+            'loadavg_pre': load_pre, 'loadavg_post': loadavg(),
+            'memory_footprint': memory_footprint([a.model] if pipeline else [])}  # once, after the run
     (out / RUN).write_text(json.dumps(meta, indent=2) + '\n')
     print(json.dumps({k: meta[k] for k in ('mode', 'source', 'frames', 'windows', 'events', 'cpus_allowed',
                                            'capture_cpus_allowed')}, indent=2))

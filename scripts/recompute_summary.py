@@ -12,9 +12,10 @@ benchmark.evaluate() applies); repeats >= --min-repeats (G4 asks for three
 independent runs); and, where a summary declares per-call placement (schema
 1.3), that every row carries it and every recorded CPU lies inside the
 verified cpus_allowed; and, from schema 1.4, that p90/p99 and percentile_basis
-are present and match (they are checked wherever published). Samples with
-correct=false are recorded evidence, not a verifier failure: the check is that
-the summary tells the truth about them.
+are present and match (they are checked wherever published), and from 1.5
+that memory_footprint is present with a positive peak_rss_kib or null.
+Samples with correct=false are recorded evidence, not a verifier failure: the
+check is that the summary tells the truth about them.
 Structural problems are reported, never raised.
 
 Usage: recompute_summary.py [--min-repeats N] RESULTS_DIR [RESULTS_DIR ...]
@@ -62,6 +63,17 @@ def schema_at_least(summary, version):
     except ValueError:
         return False
     return have >= tuple(int(x) for x in version.split('.'))
+
+
+def check_memory_footprint(where, fp):
+    """Schema 1.5: the footprint record exists and its peak is a positive KiB count, or null
+    when the platform has no /proc (stated, not invented)."""
+    if not isinstance(fp, dict):
+        return [f'{where}: schema 1.5 summary has no memory_footprint']
+    peak = fp.get('peak_rss_kib')
+    if peak is not None and not (is_number(peak) and peak > 0):
+        return [f'{where}: memory_footprint.peak_rss_kib {peak!r} is not a positive number or null']
+    return []
 
 
 def close(a, b, atol=1e-6, rtol=1e-9):
@@ -222,6 +234,9 @@ def verify(results_dir, min_repeats=3):
         elif isinstance(basis, dict) and basis.get('samples_per_run') != summary['iterations']:
             mismatches.append(f'{where}: percentile_basis.samples_per_run {basis.get("samples_per_run")} '
                               f'!= iterations {summary["iterations"]}')
+
+        if schema_at_least(summary, '1.5'):
+            mismatches += check_memory_footprint(where, summary.get('memory_footprint'))
 
         medians = []
         skipped = False

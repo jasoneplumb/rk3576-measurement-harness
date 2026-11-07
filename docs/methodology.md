@@ -49,6 +49,14 @@ timed region. Trace/span IDs are generated outside timed intervals.
   checked. Each summary states its basis in `percentile_basis`
   (`samples_per_run`, `reaches_reference_sample_size`). **This harness is not
   MLPerf LoadGen, and no run is an MLPerf result.**
+- **Memory footprint (#100, schema 1.5).** `memory_footprint` records the
+  process peak resident set (`/proc/self/status` VmHWM, with `ru_maxrss` as a
+  cross-check) and the model file size. It is read once, after the measured
+  loop. It is process-level: it includes the interpreter, NumPy, the runtime and
+  model load. Buffers the RKNN driver allocates outside the process (DMA heap /
+  CMA) are **NOT measured**: RKNNLite 2.3.2 has no context-memory query and the
+  board kernel's `rknpu` debugfs has no `mm` node (checked 2026-11-07).
+  `benchmark.py`, `stream_eval.py` and `live_eval.py` record it.
 - Summary schema 1.4 (#99) adds `p90_us`/`p99_us` per stage and
   `percentile_basis`. Summaries written before 1.4 lack them and still verify;
   a 1.4 summary must carry them.
