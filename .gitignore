@@ -9,6 +9,7 @@ venv/
 artifacts/
 results/
 results_repeat/
+results_1024/
 results_ci/
 results_board*/
 conversion_logs/

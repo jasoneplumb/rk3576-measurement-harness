@@ -37,8 +37,21 @@ timed region. Trace/span IDs are generated outside timed intervals.
   invocation; plus one independent repeat invocation (`make bench-repeat`),
   giving six run medians across two processes.
 - Single-threaded ONNX Runtime (`intra_op=inter_op=1`), CPUExecutionProvider.
-- Summary statistics per run: median, p95, min, max, mean, sample stddev;
-  cross-run spread reported as `run_median_range_us`.
+- Summary statistics per run: median, p90, p95, p99, min, max, mean, sample
+  stddev; cross-run spread reported as `run_median_range_us`. Percentiles use
+  linear interpolation (NumPy's default) and are recomputed independently by
+  `scripts/recompute_summary.py` (stdlib only).
+- **p90 and sample size (#99).** p90 is reported for comparison with the MLPerf
+  Inference SingleStream convention (90th-percentile latency). At the
+  200-iteration default, p99 rests on a run's top two or three samples.
+  `make bench-1024` runs 1,024 iterations per run, the early MLPerf SingleStream
+  minimum query count; current MLPerf rules are version-dependent and were not
+  checked. Each summary states its basis in `percentile_basis`
+  (`samples_per_run`, `reaches_reference_sample_size`). **This harness is not
+  MLPerf LoadGen, and no run is an MLPerf result.**
+- Summary schema 1.4 (#99) adds `p90_us`/`p99_us` per stage and
+  `percentile_basis`. Summaries written before 1.4 lack them and still verify;
+  a 1.4 summary must carry them.
 
 ## Directly measured vs. not
 

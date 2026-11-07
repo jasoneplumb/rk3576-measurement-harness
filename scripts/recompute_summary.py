@@ -11,8 +11,10 @@ the same set; no row with correct=true but finite or shape_ok false (the rule
 benchmark.evaluate() applies); repeats >= --min-repeats (G4 asks for three
 independent runs); and, where a summary declares per-call placement (schema
 1.3), that every row carries it and every recorded CPU lies inside the
-verified cpus_allowed. Samples with correct=false are recorded evidence, not a
-verifier failure: the check is that the summary tells the truth about them.
+verified cpus_allowed; and, from schema 1.4, that p90/p99 and percentile_basis
+are present and match (they are checked wherever published). Samples with
+correct=false are recorded evidence, not a verifier failure: the check is that
+the summary tells the truth about them.
 Structural problems are reported, never raised.
 
 Usage: recompute_summary.py [--min-repeats N] RESULTS_DIR [RESULTS_DIR ...]
@@ -43,8 +45,23 @@ def stats(vals):
     n = len(s)
     mean = sum(s) / n
     std = math.sqrt(sum((v - mean) ** 2 for v in s) / (n - 1)) if n > 1 else None
-    return {'median_us': percentile(s, 50), 'p95_us': percentile(s, 95),
+    return {'median_us': percentile(s, 50), 'p90_us': percentile(s, 90),
+            'p95_us': percentile(s, 95), 'p99_us': percentile(s, 99),
             'min_us': s[0], 'max_us': s[-1], 'mean_us': mean, 'stddev_us': std}
+
+
+# Added in summary schema 1.4. Older summaries legitimately lack them; a 1.4+
+# summary must carry them, and wherever they are published they are checked.
+SCHEMA_1_4_KEYS = ('p90_us', 'p99_us')
+
+
+def schema_at_least(summary, version):
+    """True when summary['schema_version'] (dotted integers) is >= version."""
+    try:
+        have = tuple(int(x) for x in str(summary.get('schema_version', '0')).split('.'))
+    except ValueError:
+        return False
+    return have >= tuple(int(x) for x in version.split('.'))
 
 
 def close(a, b, atol=1e-6, rtol=1e-9):
@@ -198,6 +215,14 @@ def verify(results_dir, min_repeats=3):
         if summary['all_correct'] != all(r.get('correct') is True for r in rows):
             mismatches.append(f'{where}: all_correct does not match raw samples')
 
+        requires_1_4 = schema_at_least(summary, '1.4')
+        basis = summary.get('percentile_basis')
+        if requires_1_4 and not isinstance(basis, dict):
+            mismatches.append(f'{where}: schema {summary.get("schema_version")} summary has no percentile_basis')
+        elif isinstance(basis, dict) and basis.get('samples_per_run') != summary['iterations']:
+            mismatches.append(f'{where}: percentile_basis.samples_per_run {basis.get("samples_per_run")} '
+                              f'!= iterations {summary["iterations"]}')
+
         medians = []
         skipped = False
         for report in summary['run_reports']:
@@ -216,6 +241,8 @@ def verify(results_dir, min_repeats=3):
                 mine = stats([r[stage] for r in run_rows])
                 theirs = report['stages'][stage]
                 for key, val in mine.items():
+                    if key in SCHEMA_1_4_KEYS and key not in theirs and not requires_1_4:
+                        continue
                     if not close(val, theirs.get(key)):
                         mismatches.append(
                             f'{where} run {run} {stage}.{key}: '
