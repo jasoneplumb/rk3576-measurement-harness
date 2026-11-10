@@ -6,6 +6,26 @@ import json
 from pathlib import Path
 
 
+def convert(model, output, dataset=None):
+    """ONNX -> RKNN for rk3576: unquantized (the compiler still lowers to fp16),
+    or int8-quantized with the calibration `dataset` list file. Returns the
+    record printed by main(). Needs rknn-toolkit2."""
+    from rknn.api import RKNN
+    r=RKNN(verbose=True)
+    try:
+        for name,fn in [('config',lambda:r.config(target_platform='rk3576')),
+                        ('load_onnx',lambda:r.load_onnx(model=model)),
+                        ('build',lambda:r.build(do_quantization=dataset is not None,dataset=dataset)),
+                        ('export_rknn',lambda:r.export_rknn(output))]:
+            ret=fn()
+            if ret != 0: raise RuntimeError(f'{name} failed: {ret}')
+    finally:
+        r.release()
+    digest=hashlib.sha256(Path(output).read_bytes()).hexdigest()
+    return {'rknn_file':output,'sha256':digest,'quantized':dataset is not None,
+            'dataset':dataset,'target':'rk3576'}
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--model',default='artifacts/small_cnn.onnx')
@@ -13,19 +33,6 @@ def main():
     p.add_argument('--dataset',default=None,
                    help='calibration list file; quantizes to int8 (default: unquantized)')
     a=p.parse_args()
-    from rknn.api import RKNN
-    r=RKNN(verbose=True)
-    try:
-        for name,fn in [('config',lambda:r.config(target_platform='rk3576')),
-                        ('load_onnx',lambda:r.load_onnx(model=a.model)),
-                        ('build',lambda:r.build(do_quantization=a.dataset is not None,dataset=a.dataset)),
-                        ('export_rknn',lambda:r.export_rknn(a.output))]:
-            ret=fn()
-            if ret != 0: raise RuntimeError(f'{name} failed: {ret}')
-    finally:
-        r.release()
-    digest=hashlib.sha256(Path(a.output).read_bytes()).hexdigest()
-    print(json.dumps({'rknn_file':a.output,'sha256':digest,'quantized':a.dataset is not None,
-                      'dataset':a.dataset,'target':'rk3576'},indent=2))
+    print(json.dumps(convert(a.model,a.output,a.dataset),indent=2))
 
 if __name__=='__main__': main()
