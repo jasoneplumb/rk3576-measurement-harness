@@ -134,6 +134,8 @@ typedef struct {
     size_t n;
 } logical_t;
 
+/* The logical tensor as NCHW: 4-D as stored; 2-D [N, C] (class scores, logits) as
+ * [N, C, 1, 1], since the runtime may hold it natively as NC1HWC2 with padded C. */
 static logical_t logical_of(const npy_t *a)
 {
     logical_t L = {0};
@@ -141,6 +143,9 @@ static logical_t logical_of(const npy_t *a)
     if (a->ndim == 4) {
         L.is4d = 1;
         L.N = a->shape[0]; L.C = a->shape[1]; L.H = a->shape[2]; L.W = a->shape[3];
+    } else if (a->ndim == 2) {
+        L.is4d = 1;
+        L.N = a->shape[0]; L.C = a->shape[1]; L.H = 1; L.W = 1;
     }
     return L;
 }
@@ -155,11 +160,18 @@ static size_t elem_size(rknn_tensor_type t)
     }
 }
 
+/* A native tensor laid out exactly as the logical one, element for element: no
+ * logical 4-D shape, an UNDEFINED native format, or fewer than 4 native dims. */
+static int is_flat(const rknn_tensor_attr *a, const logical_t *L)
+{
+    return !L->is4d || a->fmt == RKNN_TENSOR_UNDEFINED || a->n_dims < 4;
+}
+
 /* Element index of logical (n, c, h, w) inside a native-layout buffer, or of flat
  * index i for non-4D tensors (layout UNDEFINED or identical to the logical one). */
 static size_t native_index(const rknn_tensor_attr *a, const logical_t *L, size_t i)
 {
-    if (!L->is4d || a->fmt == RKNN_TENSOR_UNDEFINED) return i;
+    if (is_flat(a, L)) return i;
     long w = i % L->W, h = (i / L->W) % L->H, c = (i / (L->W * L->H)) % L->C, n = i / (L->W * L->H * L->C);
     if (a->fmt == RKNN_TENSOR_NHWC) {
         long Ws = a->w_stride ? (long)a->w_stride : (long)a->dims[2], Cn = a->dims[3];
@@ -176,7 +188,7 @@ static size_t native_index(const rknn_tensor_attr *a, const logical_t *L, size_t
 static const char *layout_problem(const rknn_tensor_attr *a, const logical_t *L)
 {
     if (!elem_size(a->type)) return "native dtype not supported by this probe";
-    if (!L->is4d || a->fmt == RKNN_TENSOR_UNDEFINED)
+    if (is_flat(a, L))
         return a->n_elems == L->n ? NULL : "native element count differs from the logical tensor";
     if (a->fmt == RKNN_TENSOR_NHWC)
         return (a->n_dims == 4 && a->dims[0] == L->N && a->dims[1] == L->H && a->dims[2] == L->W && a->dims[3] >= L->C)

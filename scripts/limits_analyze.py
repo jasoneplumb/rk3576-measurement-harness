@@ -57,6 +57,9 @@ M4_MIN_REMOVED = 0.80           # datamove anchor: 1 - (t_set+t_get)_zerocopy / 
 INTERACTION_MIN_SHARE = 0.05    # |d| / fitted t at the reference: an interaction smaller than this is not practical
 PERTURB_MAX = 0.05              # COLLECT_PERF on/off: |t_run(on) / t_run(off) - 1| above this (CI excluding 1) flags it
 LOCALIZE_SPLIT = 0.5            # Q1/Q2: device share of an effect above / below this, CI-wise
+DOMINANT_SHARE = 0.5            # P1/P2: host (or device) share of the reference call, CI-wise
+P1_HOST_DOMINATED = ('tiny_cnn', 'kws')
+P2_DEVICE_DOMINATED = ('resnet50', 'mnv2_fp16')
 
 ANCHORS = ('sync', 'compute', 'memory', 'datamove')
 # Real workloads: the existing measured artifacts and their registered contracts.
@@ -238,6 +241,7 @@ def load_invocation(d, line):
     rec['temperature_mc'] = [pre.get('soc_temp_mc'), post.get('soc_temp_mc')]
     rec['sha256'] = {k: prov.get(k) for k in ('model_sha256', 'input_sha256', 'reference_sha256',
                                               'probe_sha256', 'runtime_library_sha256')}
+    rec['boot_id'] = prov.get('boot_id')
     return rec
 
 
@@ -460,6 +464,57 @@ def effect_split(idx, k_a, k_b, n=BOOTSTRAP):
     return {'delta_us': point, 'ci': cis, 'localization': where}
 
 
+def host_device_split(idx, w, n=BOOTSTRAP):
+    """At the reference cell, observed: device share = run_duration / total (driver-reported
+    over host wall) and host share = (sync + data movement) / total; they sum to one. Needs
+    no fit, so it is defined even when compute and memory cannot be separated."""
+    ref = key(w, REF_NPU, REF_DDR)
+    if not pooled(idx, ref):
+        return None
+
+    def stat(data):
+        total = cell_value(data[ref], 'total')
+        dev = cell_value(data[ref], 'run_duration') / total
+        return {'device_share': dev, 'host_share': 1 - dev}
+    try:
+        point, reps = bootstrap(idx, [ref], stat, n)
+    except TypeError:          # no run_duration at the reference
+        return None
+    return {**point, 'ci': {f: ci_of(reps, f) for f in point}}
+
+
+def dominance(split, field):
+    """PASS iff the CI of the share lies at or above DOMINANT_SHARE, FAIL iff it lies below,
+    UNRESOLVED if it straddles; NOT TESTABLE without the reference cell."""
+    if not split or not split['ci'][field]:
+        return 'NOT TESTABLE'
+    lo, hi = split['ci'][field]
+    return 'PASS' if lo >= DOMINANT_SHARE else 'FAIL' if hi < DOMINANT_SHARE else 'UNRESOLVED'
+
+
+def combine(verdicts):
+    """A prediction over several workloads: FAIL if any fails, NOT TESTABLE if any is,
+    UNRESOLVED if any is, else PASS."""
+    for v in ('FAIL', 'NOT TESTABLE', 'UNRESOLVED'):
+        if v in verdicts:
+            return v
+    return 'PASS'
+
+
+def predictions(idx, per_workload, n=BOOTSTRAP):
+    splits = {w: host_device_split(idx, w, n) for w in P1_HOST_DOMINATED + P2_DEVICE_DOMINATED}
+    p1 = {w: dominance(splits[w], 'host_share') for w in P1_HOST_DOMINATED}
+    p2 = {w: dominance(splits[w], 'device_share') for w in P2_DEVICE_DOMINATED}
+    rd = per_workload.get('resnet50', {}).get('fits', {}).get('run_duration', {})
+    c_ci = (rd.get('ci') or {}).get('c') if rd.get('fitted') else None
+    p3 = 'NOT TESTABLE' if not c_ci else 'PASS' if c_ci[0] > 0 else 'FAIL' if c_ci[1] <= 0 else 'UNRESOLVED'
+    return {'P1_small_models_host_dominated': {'per_workload': p1, 'splits': {w: splits[w] for w in p1},
+                                               'result': combine(p1.values())},
+            'P2_large_models_device_dominated': {'per_workload': p2, 'splits': {w: splits[w] for w in p2},
+                                                 'result': combine(p2.values())},
+            'P3_resnet50_run_duration_has_memory_component': {'c_us': rd.get('c'), 'c_ci': c_ci, 'result': p3}}
+
+
 # --- manipulation checks, per pass ------------------------------------------------------------
 
 def per_pass_value(idx, k, phase, p):
@@ -557,18 +612,23 @@ def analyze(invocations, ddr_levels=DDR_MHZ, n=BOOTSTRAP):
     q2 = effect_split(idx, key('resnet50', REF_NPU, REF_DDR, variant='q2_corun'),
                       key('resnet50', REF_NPU, REF_DDR, variant='q2_alone'), n)
     all_valid = all(r['integrity'].get('valid') for r in invocations)
+    boots = sorted({r.get('boot_id') for r in invocations if r.get('boot_id')})
     decided = {'PASS', 'FAIL'}
+    answered = all_valid and len(boots) == 1 and all(v['result'] in decided for v in mchecks.values())
     return {
         'manipulation_checks': mchecks,
+        'predictions': predictions(idx, per_workload, n),
         'workloads': per_workload,
         'Q1_resnet50_ddr_1320_vs_2736': q1,
         'Q2_resnet50_stream_corun': q2,
         'all_invocations_valid': all_valid,
         'invalid_invocations': [r['id'] for r in invocations if not r['integrity'].get('valid')],
+        'boot_ids': boots,
         'question_answered': {
             'all_invocations_valid': all_valid,
+            'single_boot': len(boots) == 1,
             'checks_decided': all(v['result'] in decided for v in mchecks.values()),
-            'answered': all_valid and all(v['result'] in decided for v in mchecks.values()),
+            'answered': answered,
             'compute_memory_separable': m1 == 'PASS'},
         'labels': {
             'run_duration': 'driver-reported (RKNN_QUERY_PERF_RUN), NOT measured accelerator time',
@@ -638,6 +698,7 @@ def main():
         report['invocations'] = [{k: v for k, v in r.items() if k != 'runs'} for r in invocations]
         Path(a.out).write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps({k: v['result'] for k, v in report['manipulation_checks'].items()}, indent=2))
+        print(json.dumps({k: v['result'] for k, v in report['predictions'].items()}, indent=2))
         for w, e in report['workloads'].items():
             print(f'{w:<10} {e["status"]}')
         print(json.dumps(report['question_answered']))

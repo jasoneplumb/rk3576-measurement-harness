@@ -38,7 +38,7 @@ def invocation(p, w, npu, ddr, model, cpu=la.REF_CPU, io='normal', perf='on', va
             r['run'] = run
             rows.append(r)
     return {'pass': p, 'workload': w, 'npu': npu, 'ddr': ddr, 'cpu': cpu, 'io': io, 'perf': perf,
-            'variant': variant, 'id': f'{p}{w}{npu}{ddr}{cpu}{io}{perf}{variant}',
+            'variant': variant, 'id': f'{p}{w}{npu}{ddr}{cpu}{io}{perf}{variant}', 'boot_id': 'boot-a',
             'integrity': {'valid': valid}, 'runs': la.run_medians(rows)}
 
 
@@ -216,6 +216,41 @@ class Report(unittest.TestCase):
         e = la.analyze(inv, la.DDR_MHZ, N_SMALL)['workloads']['kws']
         self.assertAlmostEqual(e['cpu_sensitivity_1008_over_2208']['sync']['ratio'], 2.0, delta=0.05)
         self.assertAlmostEqual(e['zerocopy']['data_movement_removed_reference']['ratio'], 0.125, delta=0.01)
+
+
+class Predictions(unittest.TestCase):
+    def report(self, small_sync, large_rd, c=2000):
+        inv = registered()
+        inv += workload_grid('tiny_cnn', a=100, b=200, c=50, sync=small_sync, t_set=150, t_get=50)
+        inv += workload_grid('kws', a=100, b=200, c=50, sync=small_sync, t_set=150, t_get=50)
+        inv += workload_grid('resnet50', a=large_rd / 3, b=large_rd / 3, c=c, sync=1000, t_set=2000, t_get=500)
+        inv += workload_grid('mnv2_fp16', a=large_rd / 3, b=large_rd / 3, c=c, sync=1000, t_set=2000, t_get=500)
+        return la.analyze(inv, la.DDR_MHZ, N_SMALL)['predictions']
+
+    def test_registered_hypotheses_hold(self):
+        p = self.report(small_sync=800, large_rd=20000)
+        self.assertEqual({k: v['result'] for k, v in p.items()},
+                         {'P1_small_models_host_dominated': 'PASS', 'P2_large_models_device_dominated': 'PASS',
+                          'P3_resnet50_run_duration_has_memory_component': 'PASS'})
+        split = p['P1_small_models_host_dominated']['splits']['kws']
+        self.assertAlmostEqual(split['host_share'] + split['device_share'], 1.0, places=9)
+
+    def test_reversed_dominance_fails(self):
+        p = self.report(small_sync=10, large_rd=500, c=0)
+        self.assertEqual(p['P1_small_models_host_dominated']['result'], 'FAIL')
+        self.assertEqual(p['P2_large_models_device_dominated']['result'], 'FAIL')
+        self.assertNotEqual(p['P3_resnet50_run_duration_has_memory_component']['result'], 'PASS')
+
+    def test_missing_workload_not_testable(self):
+        p = la.analyze(registered(), la.DDR_MHZ, N_SMALL)['predictions']
+        self.assertEqual(p['P1_small_models_host_dominated']['result'], 'NOT TESTABLE')
+
+    def test_two_boots_not_answered(self):
+        inv = registered()
+        inv[0]['boot_id'] = 'boot-b'
+        rep = la.analyze(inv, la.DDR_MHZ, N_SMALL)
+        self.assertFalse(rep['question_answered']['single_boot'])
+        self.assertFalse(rep['question_answered']['answered'])
 
 
 class Schedule(unittest.TestCase):
