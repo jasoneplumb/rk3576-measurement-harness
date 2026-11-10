@@ -37,7 +37,9 @@ from pathlib import Path
 from recompute_summary import percentile
 from resnet50_bimodality_analyze import guarded, jsonl, overall
 
-# --- registered constants (docs/preregistration-limits.md) --------------------------------
+# --- constants: issue #104's design. They become registered only when
+# docs/preregistration-limits.md (#104 Phase 2, merged before any measured run) fixes
+# them; that document, not this file, is the record of what was fixed in advance.
 NPU_MHZ = (300, 500, 700, 950)
 DDR_MHZ = (1320, 1968, 2736)
 DDR_OPTIONAL_MHZ = 534          # in the grid only if the smoke showed the pin holds (prereg decides)
@@ -425,7 +427,7 @@ def shares(idx, w, ddr_levels, n=BOOTSTRAP):
                 **{f'{k}_share': v / total for k, v in comp.items()}}
     try:
         point, reps = bootstrap(idx, keys, stat, n)
-    except TypeError as e:            # a phase missing at the reference cell (e.g. no run_duration)
+    except (TypeError, ZeroDivisionError) as e:   # a phase missing (e.g. no run_duration) or a zero total
         raise ValueError(f'reference cell incomplete: {e}') from e
     return {'point': point, 'ci': {f: ci_of(reps, f) for f in point}, 'bootstrap_replicates': len(reps)}
 
@@ -478,7 +480,7 @@ def host_device_split(idx, w, n=BOOTSTRAP):
         return {'device_share': dev, 'host_share': 1 - dev}
     try:
         point, reps = bootstrap(idx, [ref], stat, n)
-    except TypeError:          # no run_duration at the reference
+    except (TypeError, ZeroDivisionError):   # no run_duration, or a zero total, at the reference
         return None
     return {**point, 'ci': {f: ci_of(reps, f) for f in point}}
 
