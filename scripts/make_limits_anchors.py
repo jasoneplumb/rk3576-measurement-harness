@@ -106,6 +106,8 @@ def main():
     p.add_argument('--no-rknn', action='store_true', help='ONNX, input, reference and tolerance only')
     a = p.parse_args()
 
+    from importlib.metadata import version
+
     from benchmark import OrtBackend, sha
     from fp16_output_stage import fp16_rounding_floor
     from simulator_tolerance import justify, simulate_rk3576
@@ -128,8 +130,6 @@ def main():
                  'reference': str(ref_path), 'reference_sha256': sha(ref_path),
                  'input_shape': list(x.shape), 'output_shape': list(ref.shape), 'seed': [SEED, ANCHORS.index(name)]}
         if not a.no_rknn:
-            from importlib.metadata import version
-
             from convert_rknn import convert
             sim = simulate_rk3576(str(onnx_path), x)
             basis = {'contract': 'ORT-CPU fp32 reference; rk3576 simulator deviation (floored at the fp16 output '
@@ -146,7 +146,6 @@ def main():
                           'atol': basis['atol'], 'rtol': basis['rtol'],
                           'rknn': str(rknn), 'rknn_sha256': conv['sha256']})
         manifest[name] = entry
-    from importlib.metadata import version
     manifest['_versions'] = {'numpy': np.__version__, 'onnx': version('onnx'), 'onnxruntime': version('onnxruntime')}
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
     print(json.dumps({k: {f: v.get(f) for f in ('onnx_sha256', 'rknn_sha256', 'atol', 'rtol')}

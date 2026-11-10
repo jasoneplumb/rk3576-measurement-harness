@@ -82,7 +82,6 @@ WORKLOADS = {
                  'reference': 'artifacts/resnet50_reference.npy', 'atol': 0.06, 'rtol': 0.0, 'check': 'tolerance'},
 }
 PHASES = ('t_set', 't_run', 't_get', 'run_duration', 'sync', 'data_movement', 'total')
-FIT_PHASES = PHASES
 
 
 def tolerance(name, root='.'):
@@ -102,6 +101,10 @@ def workload_args(name, root='.'):
 
 
 # --- schedule --------------------------------------------------------------------------
+
+def ddr_levels(with_534):
+    return ((DDR_OPTIONAL_MHZ,) if with_534 else ()) + DDR_MHZ
+
 
 def cell_id(npu, ddr, cpu):
     return f'N{npu}_D{ddr}_C{cpu}'
@@ -225,12 +228,17 @@ def ci(samples, lo=2.5, hi=97.5):
 
 # --- loading ------------------------------------------------------------------------------
 
+def parse_line(line):
+    """A schedule line -> the invocation's registered fields."""
+    p, cell, npu, ddr, cpu, w, io, perf, variant, ident = line.split()
+    return {'pass': int(p), 'cell': cell, 'npu': int(npu), 'ddr': int(ddr), 'cpu': int(cpu), 'workload': w,
+            'io': io, 'perf': perf, 'variant': variant, 'id': ident}
+
+
 def load_invocation(d, line):
     """One invocation directory: probe rows and meta, the board script's cell,
     clock snapshots and provenance. Integrity per the registered validity rules."""
-    p, cell, npu, ddr, cpu, w, io, perf, variant, ident = line.split()
-    rec = {'pass': int(p), 'cell': cell, 'npu': int(npu), 'ddr': int(ddr), 'cpu': int(cpu), 'workload': w,
-           'io': io, 'perf': perf, 'variant': variant, 'id': ident, 'dir': str(d)}
+    rec = {**parse_line(line), 'dir': str(d)}
     meta = json.loads((d / 'meta.json').read_text())
     rows = jsonl(d / 'samples.jsonl')
     pre = json.loads((d / 'clocks_pre.json').read_text())
@@ -298,10 +306,7 @@ def load_runs(root):
         try:
             out.append(load_invocation(root / ident, line))
         except (OSError, ValueError, KeyError) as e:      # a failed invocation is a finding, not a crash
-            p, cell, npu, ddr, cpu, w, io, perf, variant, ident = line.split()
-            out.append({'pass': int(p), 'cell': cell, 'npu': int(npu), 'ddr': int(ddr), 'cpu': int(cpu),
-                        'workload': w, 'io': io, 'perf': perf, 'variant': variant, 'id': ident,
-                        'error': repr(e), 'integrity': {'valid': False}, 'runs': []})
+            out.append({**parse_line(line), 'error': repr(e), 'integrity': {'valid': False}, 'runs': []})
     return out
 
 
@@ -425,17 +430,12 @@ def shares(idx, w, ddr_levels, n=BOOTSTRAP):
     return {'point': point, 'ci': {f: ci_of(reps, f) for f in point}, 'bootstrap_replicates': len(reps)}
 
 
-def ratio_stat(k_num, k_den, phase):
-    def stat(data):
-        return cell_value(data[k_num], phase) / cell_value(data[k_den], phase)
-    return stat
-
-
 def compare(idx, k_num, k_den, phase, n=BOOTSTRAP):
     """Ratio of two cells' values of a phase, with a bootstrap CI over runs."""
     if not pooled(idx, k_num) or not pooled(idx, k_den):
         return None
-    point, reps = bootstrap(idx, [k_num, k_den], ratio_stat(k_num, k_den, phase), n)
+    point, reps = bootstrap(idx, [k_num, k_den],
+                            lambda data: cell_value(data[k_num], phase) / cell_value(data[k_den], phase), n)
     return {'ratio': point, 'ci': ci(reps)}
 
 
@@ -573,7 +573,7 @@ def analyze(invocations, ddr_levels=DDR_MHZ, n=BOOTSTRAP):
     per_workload = {}
     for w in WORKLOADS:
         ref = key(w, REF_NPU, REF_DDR)
-        fits = {ph: workload_fit(idx, w, ph, ddr_levels, n) for ph in FIT_PHASES}
+        fits = {ph: workload_fit(idx, w, ph, ddr_levels, n) for ph in PHASES}
         rd_fit = fits['run_duration']
         if m1 != 'PASS':
             status = 'inseparable: M1 not PASS (NPU pin not shown effective); no compute/memory attribution'
@@ -703,9 +703,6 @@ def main():
             print(f'{w:<10} {e["status"]}')
         print(json.dumps(report['question_answered']))
 
-
-def ddr_levels(with_534):
-    return ((DDR_OPTIONAL_MHZ,) if with_534 else ()) + DDR_MHZ
 
 
 if __name__ == '__main__':
