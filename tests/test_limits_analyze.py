@@ -300,7 +300,7 @@ class Validity(unittest.TestCase):
     """load_invocation over files in the board script's format."""
     LINE = '1 N500_D1320_C2208 500 1320 2208 sync normal on main p1_x'
 
-    def write(self, d, rows=None, pre=None, post=None, dirty=False, meta=None):
+    def write(self, d, rows=None, pre=None, post=None, dirty=False, meta=None, no_prereg=False):
         clocks = {'npu': {'cur_freq': '500000000', 'min_freq': '500000000', 'max_freq': '500000000'},
                   'ddr': {'cur_freq': '1320000000', 'min_freq': '1320000000', 'max_freq': '1320000000'},
                   'a72': {'scaling_cur_freq': '2208000', 'scaling_min_freq': '2208000',
@@ -320,7 +320,8 @@ class Validity(unittest.TestCase):
                                                          'cpus_allowed': [4, 5, 6, 7]}))
         (d / 'clocks_pre.json').write_text(json.dumps(pre or clocks))
         (d / 'clocks_post.json').write_text(json.dumps(post or clocks))
-        (d / 'provenance.json').write_text(json.dumps({'git_dirty': dirty, 'corun': False}))
+        (d / 'provenance.json').write_text(json.dumps({'git_dirty': dirty, 'corun': False,
+                                                      'preregistration_blob': None if no_prereg else 'abc123'}))
         return rows, clocks
 
     def load(self, **kw):
@@ -351,6 +352,11 @@ class Validity(unittest.TestCase):
             self.write(Path(t), post=post)
             rec = la.load_invocation(Path(t), self.LINE)
         self.assertFalse(rec['integrity']['pin_held_after'])
+        self.assertFalse(rec['integrity']['valid'])
+
+    def test_run_without_committed_preregistration_invalid(self):
+        rec = self.load(no_prereg=True)
+        self.assertFalse(rec['integrity']['preregistration_committed'])
         self.assertFalse(rec['integrity']['valid'])
 
     def test_dirty_tree_invalid(self):

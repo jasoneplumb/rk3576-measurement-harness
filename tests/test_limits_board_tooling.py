@@ -138,6 +138,13 @@ class LimitsBoardTest(unittest.TestCase):
         self.assertIn('RESTORED', r.stdout)
         self.assert_restored()
 
+    def test_measured_run_refuses_without_committed_preregistration(self):
+        for cmd in ('run-all', 'run-all-inner'):
+            r = self.run_board(cmd, PREREG='docs/no-such-preregistration.md')
+            self.assertNotEqual(r.returncode, 0, cmd)
+            self.assertIn('pre-registration', r.stderr)
+            self.assertFalse((self.tmp / 'out').exists(), cmd)
+
     def test_restore_without_saved_state_is_harmless(self):
         r = self.run_board('restore')
         self.assertEqual(r.returncode, 0, r.stderr)

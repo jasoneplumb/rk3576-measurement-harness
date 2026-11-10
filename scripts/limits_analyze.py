@@ -293,6 +293,7 @@ def integrity(rec, meta, rows, pre, post, prov):
         'pin_held_after': clocks_pinned(post, rec['npu'], rec['ddr'], rec['cpu']),
         'pin_held_every_call': rows_pinned(rows, rec['npu'], rec['ddr'], rec['cpu'], cpus == A72_CPUS),
         'corun_as_scheduled': (prov.get('corun') is True) == (rec['variant'] == 'q2_corun'),
+        'preregistration_committed': bool(prov.get('preregistration_blob')),
     }
     out['valid'] = bool(out['git_dirty'] is False and all(v for k, v in out.items() if k != 'git_dirty'))
     return out

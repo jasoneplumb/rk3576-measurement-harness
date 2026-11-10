@@ -23,7 +23,7 @@
 #   run-all-inner         internal
 #
 # Environment overrides (defaults are the ROCK 4D's paths; tests use a fake sysfs):
-#   NPU DMC POLICY POLICY0 THERMAL STATE OUT PY PROBE STREAM TASKSET SETTLE SEED DDR534
+#   NPU DMC POLICY POLICY0 THERMAL STATE OUT PY PROBE STREAM TASKSET SETTLE SEED DDR534 PREREG
 set -e
 PY=${PY:-python3}
 PROBE=${PROBE:-artifacts/rknn_phase_probe}
@@ -39,11 +39,16 @@ THERMAL=${THERMAL:-/sys/class/thermal/thermal_zone0}     # soc-thermal on this b
 SETTLE=${SETTLE:-10}
 SEED=${SEED:-104}
 DDR534=${DDR534:-0}           # 1: DDR 534 MHz joins the grid (pre-registration decides)
+PREREG=${PREREG:-docs/preregistration-limits.md}   # must be tracked before any measured run
 NPU_FLOOR=300000000           # the lowest level of each domain: writing min to it is always legal
 DDR_FLOOR=534000000
 CPU_FLOOR=408000
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
+registered() {    # a measured run needs the pre-registration committed in this checkout
+  git ls-files --error-unmatch "$PREREG" > /dev/null 2>&1 ||
+    fail "$PREREG is not committed here; a measured run needs the merged pre-registration (#104 Phase 2)"
+}
 log() { echo "$(date -u +%FT%TZ) $*" >> "$STATE/progress.log"; }
 idle() { pgrep -f "[r]knn_phase_probe|[s]cripts/benchmark.py|[a]rtifacts/stream|[r]knn_benchmark" > /dev/null \
            && fail "a workload is running" || true; }
@@ -123,18 +128,19 @@ EOF
 }
 
 provenance_json() {   # $1: output JSON, $2: workload, $3: corun (true/false), $4: schedule line
-  "$PY" - "$1" "$2" "$3" "$4" "$PROBE" <<'EOF'
+  "$PY" - "$1" "$2" "$3" "$4" "$PROBE" "$PREREG" <<'EOF'
 import hashlib, json, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, 'scripts')
 from limits_analyze import WORKLOADS
-out, w, corun, line, probe = sys.argv[1:]
+out, w, corun, line, probe, prereg = sys.argv[1:]
 h = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest() if Path(p).exists() else None
 git = lambda *a: subprocess.run(['git', *a], capture_output=True, text=True).stdout.strip()
 wl = WORKLOADS[w]
 Path(out).write_text(json.dumps({
     'schedule_line': line, 'workload': w, 'corun': corun == 'true',
     'git_commit': git('rev-parse', 'HEAD') or None, 'git_dirty': bool(git('status', '--porcelain')),
+    'preregistration': prereg, 'preregistration_blob': git('rev-parse', f'HEAD:{prereg}') or None,
     'model_file': wl['model'], 'model_sha256': h(wl['model']), 'input_sha256': h(wl['input']),
     'reference_sha256': h(wl['reference']), 'tolerance_basis_sha256': h(wl['basis']) if 'basis' in wl else None,
     'probe_sha256': h(probe), 'probe_provenance': json.loads(Path(probe + '.provenance.json').read_text())
@@ -253,6 +259,7 @@ case "${1:-}" in
     ;;
   run-all)
     idle
+    registered
     [ ! -e "$OUT" ] || fail "$OUT exists; archive it first"
     [ -x "$PROBE" ] || fail "$PROBE missing; run '$0 build' first"
     sudo -n true 2>/dev/null || fail "non-interactive sudo unavailable; run sudo-check first"
@@ -261,6 +268,7 @@ case "${1:-}" in
     echo "RUN_ALL_STARTED pid $(cat "$STATE/run_all.pid")"
     ;;
   run-all-inner)
+    registered
     mkdir -p "$OUT"
     guard
     log "START seed $SEED ddr534 $DDR534 settle $SETTLE git $(git rev-parse HEAD)"
