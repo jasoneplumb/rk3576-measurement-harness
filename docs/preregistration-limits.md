@@ -284,8 +284,14 @@ If the board powers off or reboots during the session:
      regenerated) from the first invocation without an `INV_END`, re-pinning
      and settling that cell first.
 4. Pins reset at boot, and the trap's restore runs on the next exit.
-5. A session may be resumed **at most three times**. After a fourth power
-   loss, the session ends; what is missing is reported, not collected.
+5. **Resume cap (operator-procedural; no code gate).** The operator resumes
+   a session **at most three times**. After a fourth power loss the session
+   ends, and what is missing is reported, not collected. The tooling does not
+   refuse a fourth `resume`. Every resume writes a `RESUME … boot <id>` line
+   to `progress.log`, and the analysis reports the boot count. The results
+   doc must state both. A session with more than four boots, or more than
+   three `RESUME` lines, breaks this rule: it is reported as such, and its
+   invocations after the third resume are excluded by the results author.
 
 The analysis pools valid invocations across boots. It reports the boot
 count, and for every cell, the boot in which it ran.
