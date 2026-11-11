@@ -26,6 +26,7 @@
 #   preflight             the measured run's correctness preflight on its own (pins the reference, restores)
 #   schedule              the registered invocation order
 #   run-all               detach: both passes (refuses if $OUT exists)
+#   resume                detach: continue $OUT's schedule after a reboot (see run_schedule)
 #   status                progress of the detached run
 #   restore               restore every saved clock and print the restored state
 #   run-all-inner         internal
@@ -127,9 +128,11 @@ def read(d, names):
 dev = ('governor', 'min_freq', 'max_freq', 'cur_freq')
 cpu = ('scaling_governor', 'scaling_min_freq', 'scaling_max_freq', 'scaling_cur_freq')
 t = read(thermal, ('type', 'temp'))
+boot = Path('/proc/sys/kernel/random/boot_id')
 Path(out).write_text(json.dumps({'npu': read(npu, dev), 'ddr': read(dmc, dev), 'a72': read(pol, cpu),
                                  'a53': read(pol0, cpu), 'soc_thermal_type': t['type'],
                                  'soc_temp_mc': int(t['temp']) if t['temp'] else None,
+                                 'boot_id': boot.read_text().strip() if boot.exists() else None,
                                  'clock_monotonic_s': time.monotonic()}, indent=2) + '\n')
 EOF
 }
@@ -211,11 +214,22 @@ preflight() {     # $1: output root. Any incorrect reference-cell output refuses
 }
 
 run_schedule() {  # $1: schedule file, $2: output root, then extra probe args (smoke counts)
+  # Resumable: $root/invocations.log records every INV_END. An invocation that already ended (ok or
+  # FAILED) is never run again; a failed one stays failed. One whose directory exists without an
+  # INV_END was cut off (the board lost power or rebooted): it is void, its directory moves to
+  # $root/void/, and it runs again. A cell is pinned and settled before its first invocation still to run.
   sched=$1 root=$2
   shift 2
   last=""
+  touch "$root/invocations.log"
   while read -r pass cell npu ddr cpu wl io perf variant id; do
     line="$pass $cell $npu $ddr $cpu $wl $io $perf $variant $id"
+    grep -q "^INV_END $id " "$root/invocations.log" && continue
+    if [ -e "$root/$id" ]; then
+      mkdir -p "$root/void"
+      mv "$root/$id" "$root/void/$id.$(date -u +%Y%m%dT%H%M%SZ)"
+      log "INV_VOID $id: cut off without an INV_END (moved to void/); runs again"
+    fi
     if [ "$cell" != "$last" ]; then
       last=$cell
       log "CELL p$pass $cell"
@@ -229,10 +243,12 @@ run_schedule() {  # $1: schedule file, $2: output root, then extra probe args (s
     fi
     if [ $cell_ok = 0 ]; then log "INV_SKIPPED $id"; continue; fi
     if invocation "$root/$id" "$wl" "$io" "$perf" "$variant" "$line" "$@" < /dev/null; then
-      log "INV_END $id ok"
+      end="INV_END $id ok"
     else
-      log "INV_END $id FAILED (see $root/$id/probe.log)"
+      end="INV_END $id FAILED (see $root/$id/probe.log)"
     fi
+    echo "$end" >> "$root/invocations.log"
+    log "$end"
   done < "$sched"
 }
 
@@ -305,13 +321,31 @@ case "${1:-}" in
     echo $! > "$STATE/run_all.pid"
     echo "RUN_ALL_STARTED pid $(cat "$STATE/run_all.pid")"
     ;;
+  resume)
+    idle
+    registered
+    [ -s "$OUT/schedule.txt" ] || fail "$OUT/schedule.txt missing; nothing to resume (use run-all)"
+    if [ -s "$STATE/run_all.pid" ] && kill -0 "$(cat "$STATE/run_all.pid")" 2>/dev/null; then fail "run_all is alive"; fi
+    [ -x "$PROBE" ] || fail "$PROBE missing; run '$0 build' first"
+    sudo -n true 2>/dev/null || fail "non-interactive sudo unavailable; run sudo-check first"
+    RESUME=1 nohup "$0" run-all-inner >> "$STATE/run_all.log" 2>&1 < /dev/null &
+    echo $! > "$STATE/run_all.pid"
+    echo "RESUME_STARTED pid $(cat "$STATE/run_all.pid")"
+    ;;
   run-all-inner)
     registered
     mkdir -p "$OUT"
     guard
-    log "START seed $SEED settle $SETTLE git $(git rev-parse HEAD)"
-    preflight "$OUT"
-    schedule > "$OUT/schedule.txt"
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
+    if [ "${RESUME:-0}" = 1 ]; then          # the registered schedule as first written; never regenerated
+      [ -s "$OUT/schedule.txt" ] || fail "$OUT/schedule.txt missing; nothing to resume"
+      log "RESUME seed $SEED settle $SETTLE git $(git rev-parse HEAD) boot $boot"
+      preflight "$OUT/resume_$(date -u +%Y%m%dT%H%M%SZ)"
+    else
+      log "START seed $SEED settle $SETTLE git $(git rev-parse HEAD) boot $boot"
+      preflight "$OUT"
+      schedule > "$OUT/schedule.txt"
+    fi
     run_schedule "$OUT/schedule.txt" "$OUT"
     log DONE
     ;;
@@ -324,6 +358,6 @@ case "${1:-}" in
   restore)
     restore
     ;;
-  *) echo "usage: $0 probe | sudo-check | build | smoke | preflight | schedule | run-all | status | restore" >&2
+  *) echo "usage: $0 probe | sudo-check | build | smoke | preflight | schedule | run-all | resume | status | restore" >&2
      exit 2 ;;
 esac

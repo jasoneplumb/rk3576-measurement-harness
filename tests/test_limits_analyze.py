@@ -285,12 +285,15 @@ class Predictions(unittest.TestCase):
         p = la.analyze(registered(), N_SMALL)['predictions']
         self.assertEqual(p['P1_small_models_fixed_and_data_movement_dominated']['result'], 'NOT TESTABLE')
 
-    def test_two_boots_not_answered(self):
+    def test_resumed_session_still_answers(self):
+        """A session resumed after a reboot pools valid invocations across boots; the boot count is reported."""
         inv = registered()
         inv[0]['boot_id'] = 'boot-b'
         rep = la.analyze(inv, N_SMALL)
-        self.assertFalse(rep['question_answered']['single_boot'])
-        self.assertFalse(rep['question_answered']['answered'])
+        self.assertEqual(rep['question_answered']['boots'], 2)
+        self.assertTrue(rep['question_answered']['answered'])
+        inv[1]['integrity']['valid'] = False          # e.g. one that spanned a boot
+        self.assertFalse(la.analyze(inv, N_SMALL)['question_answered']['answered'])
 
 
 class Schedule(unittest.TestCase):
@@ -349,7 +352,7 @@ class Validity(unittest.TestCase):
         clocks = {'npu': {'cur_freq': '500000000', 'min_freq': '500000000', 'max_freq': '500000000'},
                   'ddr': {'cur_freq': '1320000000', 'min_freq': '1320000000', 'max_freq': '1320000000'},
                   'a72': {'scaling_cur_freq': '2208000', 'scaling_min_freq': '2208000',
-                          'scaling_max_freq': '2208000'}, 'soc_temp_mc': 51000}
+                          'scaling_max_freq': '2208000'}, 'soc_temp_mc': 51000, 'boot_id': 'boot-a'}
         if rows is None:
             rows = []
             for run in range(3):
@@ -365,7 +368,7 @@ class Validity(unittest.TestCase):
                                                          'cpus_allowed': [4, 5, 6, 7]}))
         (d / 'clocks_pre.json').write_text(json.dumps(pre or clocks))
         (d / 'clocks_post.json').write_text(json.dumps(post or clocks))
-        (d / 'provenance.json').write_text(json.dumps({'git_dirty': dirty, 'corun': False,
+        (d / 'provenance.json').write_text(json.dumps({'git_dirty': dirty, 'corun': False, 'boot_id': 'boot-a',
                                                       'preregistration_blob': None if no_prereg else 'abc123'}))
         return rows, clocks
 
@@ -397,6 +400,16 @@ class Validity(unittest.TestCase):
             self.write(Path(t), post=post)
             rec = la.load_invocation(Path(t), self.LINE)
         self.assertFalse(rec['integrity']['pin_held_after'])
+        self.assertFalse(rec['integrity']['valid'])
+
+    def test_invocation_spanning_a_boot_invalid(self):
+        with tempfile.TemporaryDirectory() as t:
+            _, clocks = self.write(Path(t))
+            post = json.loads(json.dumps(clocks))
+            post['boot_id'] = 'boot-b'                      # the board rebooted during the invocation
+            self.write(Path(t), post=post)
+            rec = la.load_invocation(Path(t), self.LINE)
+        self.assertFalse(rec['integrity']['single_boot_invocation'])
         self.assertFalse(rec['integrity']['valid'])
 
     def test_run_without_committed_preregistration_invalid(self):

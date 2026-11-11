@@ -160,12 +160,7 @@ class LimitsBoardTest(unittest.TestCase):
         self.assert_restored()
 
     def test_measured_run_refuses_when_a_reference_check_fails(self):
-        # a stub git reports the pre-registration as committed (the container may not see the worktree's .git)
-        g = self.tmp / 'gitbin'
-        g.mkdir()
-        (g / 'git').write_text('#!/bin/sh\n[ "$1" = ls-files ] && exit 0\necho stub\n')
-        (g / 'git').chmod(0o755)
-        r = self.run_board('run-all-inner', PATH=f"{g}:{self.env['PATH']}",
+        r = self.run_board('run-all-inner', PATH=self.stub_git(),
                            FAKE_PROBE_INCORRECT='mobilenetv2_rk3576.rknn:normal')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('refusing the measured run', r.stderr)
@@ -173,6 +168,46 @@ class LimitsBoardTest(unittest.TestCase):
         self.assertFalse((self.tmp / 'out' / 'schedule.txt').exists())     # no measured invocation ran
         self.assertIn('RESTORED', r.stdout)
         self.assert_restored()
+
+    def stub_git(self):
+        """PATH with a stub git that reports the pre-registration as committed (the container may not see
+        the worktree's .git)."""
+        g = self.tmp / 'gitbin'
+        g.mkdir(exist_ok=True)
+        (g / 'git').write_text('#!/bin/sh\n[ "$1" = ls-files ] && exit 0\necho stub\n')
+        (g / 'git').chmod(0o755)
+        return f"{g}:{self.env['PATH']}"
+
+    def test_resume_runs_only_what_never_ended(self):
+        out = self.tmp / 'out'
+        out.mkdir()
+        lines = [f'1 N950_D2736_C2208 950 2736 2208 kws normal off main {i}' for i in ('a_ok', 'b_failed', 'c_cut')]
+        lines.append('1 N500_D534_C2208 500 534 2208 kws normal off main d_new')
+        (out / 'schedule.txt').write_text('\n'.join(lines) + '\n')
+        (out / 'invocations.log').write_text('INV_END a_ok ok\nINV_END b_failed FAILED (see x)\n')
+        (out / 'c_cut').mkdir()                                  # started, cut off by a reboot
+        (out / 'c_cut' / 'probe.log').write_text('partial\n')
+        r = self.run_board('run-all-inner', RESUME='1', PATH=self.stub_git())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = self.progress()
+        self.assertIn('RESUME seed 104', log)
+        self.assertIn('PREFLIGHT_OK', log)
+        self.assertIn('INV_VOID c_cut', log)
+        self.assertEqual(len(list((out / 'void').glob('c_cut.*'))), 1)
+        self.assertFalse((out / 'a_ok').exists())               # ended ok: not run again
+        self.assertFalse((out / 'b_failed').exists())           # ended FAILED: stays failed, not re-run
+        self.assertTrue((out / 'c_cut' / 'samples.jsonl').exists())
+        pre = json.loads((out / 'd_new' / 'clocks_pre.json').read_text())
+        self.assertEqual((pre['npu']['cur_freq'], pre['ddr']['cur_freq']), ('500000000', '534000000'))
+        self.assertIn('boot_id', pre)
+        ends = (out / 'invocations.log').read_text().splitlines()
+        self.assertEqual(ends[2:], ['INV_END c_cut ok', 'INV_END d_new ok'])
+        self.assert_restored()
+
+    def test_resume_without_a_schedule_refuses(self):
+        r = self.run_board('run-all-inner', RESUME='1', PATH=self.stub_git())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('nothing to resume', r.stderr)
 
     def test_measured_run_refuses_without_committed_preregistration(self):
         for cmd in ('run-all', 'run-all-inner'):

@@ -311,6 +311,9 @@ def integrity(rec, meta, rows, pre, post, prov):
         'pin_held_every_call': rows_pinned(rows, rec['npu'], rec['ddr'], rec['cpu'], cpus == A72_CPUS),
         'corun_as_scheduled': (prov.get('corun') is True) == (rec['variant'] == 'q2_corun'),
         'preregistration_committed': bool(prov.get('preregistration_blob')),
+        # board stability: an invocation spanning a boot is void (provenance, both snapshots: one boot id)
+        'single_boot_invocation': bool(prov.get('boot_id')) and prov.get('boot_id') == pre.get('boot_id')
+                                  == post.get('boot_id'),
     }
     out['valid'] = bool(out['git_dirty'] is False and all(v for k, v in out.items() if k != 'git_dirty'))
     return out
@@ -653,7 +656,7 @@ def analyze(invocations, n=BOOTSTRAP):
     all_valid = all(r['integrity'].get('valid') for r in invocations)
     boots = sorted({r.get('boot_id') for r in invocations if r.get('boot_id')})
     decided = {'PASS', 'FAIL'}
-    answered = all_valid and len(boots) == 1 and all(v['result'] in decided for v in mchecks.values())
+    answered = all_valid and all(v['result'] in decided for v in mchecks.values())
     return {
         'manipulation_checks': mchecks,
         'predictions': predictions(per_workload),
@@ -667,7 +670,7 @@ def analyze(invocations, n=BOOTSTRAP):
         'boot_ids': boots,
         'question_answered': {
             'all_invocations_valid': all_valid,
-            'single_boot': len(boots) == 1,
+            'boots': len(boots),            # > 1: a resumed session; each invocation lies inside one boot
             'checks_decided': all(v['result'] in decided for v in mchecks.values()),
             'answered': answered,
             'compute_memory_separable': m1 == 'PASS'},
