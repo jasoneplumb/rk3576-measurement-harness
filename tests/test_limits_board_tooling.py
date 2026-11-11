@@ -160,7 +160,13 @@ class LimitsBoardTest(unittest.TestCase):
         self.assert_restored()
 
     def test_measured_run_refuses_when_a_reference_check_fails(self):
-        r = self.run_board('run-all-inner', PREREG='README.md', FAKE_PROBE_INCORRECT='mobilenetv2_rk3576.rknn:normal')
+        # a stub git reports the pre-registration as committed (the container may not see the worktree's .git)
+        g = self.tmp / 'gitbin'
+        g.mkdir()
+        (g / 'git').write_text('#!/bin/sh\n[ "$1" = ls-files ] && exit 0\necho stub\n')
+        (g / 'git').chmod(0o755)
+        r = self.run_board('run-all-inner', PATH=f"{g}:{self.env['PATH']}",
+                           FAKE_PROBE_INCORRECT='mobilenetv2_rk3576.rknn:normal')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('refusing the measured run', r.stderr)
         self.assertIn('PREFLIGHT_FAILED preflight_mnv2_fp16_normal', self.progress())

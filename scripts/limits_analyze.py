@@ -65,11 +65,14 @@ PASSES = (1, 2)
 BOOTSTRAP = 2000
 BOOT_SEED = 104
 
-# Manipulation-check thresholds: half the post-fix smoke effect (docs/preregistration-limits.md).
-M1_MIN_RATIO = 1.6              # compute anchor perf-off t_run(NPU 300) / t_run(950) at DDR 2736 (ideal 3.17)
-M2_MIN_RATIO = 1.6              # memory anchor perf-off t_run(DDR 534) / t_run(2736) at NPU 950 (ideal 5.12)
-M3_MIN_RATIO = 1.3              # datamove anchor perf-off t_set + t_get, A72 1008 / 2208 (ideal 2.19)
-M4_MIN_REMOVED = 0.40           # datamove anchor: 1 - (t_set+t_get)_zerocopy / (t_set+t_get)_normal at the reference
+# Manipulation-check thresholds: half the post-fix smoke effect (perf off, 2026-11-11, NOT DATA),
+# rounded down to 0.05 (docs/preregistration-limits.md):
+#   threshold = 1 + floor_0.05((smoke ratio - 1) / 2), or floor_0.05(smoke removed / 2) for M4.
+M1_MIN_RATIO = 1.60             # compute anchor t_run(NPU 300) / t_run(950) at DDR 2736; smoke 2.28 (ideal 3.17)
+M2_MIN_RATIO = 1.90             # memory anchor t_run(DDR 534) / t_run(2736) at NPU 950; smoke 2.81 (ideal 5.12)
+M3_MIN_RATIO = 1.45             # datamove anchor t_set + t_get, A72 1008 / 2208; smoke 1.98 (ideal 2.19)
+M4_MIN_REMOVED = 0.45           # datamove anchor: 1 - (t_set+t_get)_zerocopy / (t_set+t_get)_normal at the
+                                # reference; smoke 0.956
 INTERACTION_MIN_SHARE = 0.05    # |d| / fitted t at the reference: an interaction smaller than this is not practical
 PERTURB_MAX = 0.05              # COLLECT_PERF on/off: |t_run(on) / t_run(off) - 1| above this (CI excluding 1) flags it
 LOCALIZE_SPLIT = 0.5            # Q1/Q2: t_run share of an effect above / below this, CI-wise
