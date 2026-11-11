@@ -42,7 +42,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat bench-1024 validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host mobilenetv2-corpus mobilenetv2-i8 mobilenetv2-refs mobilenetv2-contract mobilenetv2-analyze kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build clean
+.PHONY: build model bench bench-repeat bench-1024 validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host mobilenetv2-corpus mobilenetv2-i8 mobilenetv2-refs mobilenetv2-contract mobilenetv2-analyze kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build limits-anchors clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -274,6 +274,12 @@ rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2
 
 stream-build: ## Issue #20: build the unmodified STREAM 5.10 (OpenMP) for the board -> artifacts/stream
 	./scripts/build_stream.sh
+
+limits-anchors: ## Issue #104: four deterministic anchor models (sync/compute/memory/datamove) -> ONNX, input, reference, tolerance, RKNN
+	mkdir -p artifacts conversion_logs
+	$(call DOCKER_RUN,$(IMAGE_RKNN)) python3 scripts/make_limits_anchors.py \
+		> conversion_logs/limits_anchors.log 2>&1 || { tail -n 30 conversion_logs/limits_anchors.log; exit 1; }
+	tail -n 30 conversion_logs/limits_anchors.log
 
 clean:
 	rm -rf artifacts results results_repeat results_kws_host results_kws_logits_host results_kws_stage2_host_* results_kws_stage3_host* results_kws_stage4_* conversion_logs

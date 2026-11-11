@@ -7,7 +7,8 @@ oracle in reference_oracle.py:
 - atol = 4x that deviation rounded up to one significant figure, rtol = 0,
   and atol must stay <= 25% of the peak reference magnitude so it can still
   discriminate wrong outputs (same margins as docs/methodology.md);
-- the simulator must agree with the reference on top-1 class.
+- the simulator must agree with the reference on top-1 class (class-score
+  outputs only; require_top1=False records it without requiring it).
 - optionally, an analytic floor on the scale (KWS Stage 1: the fp16 output
   tensor's own rounding, fp16_output_stage.fp16_rounding_floor): the scale is
   then max(simulator deviation, floor), so a lucky simulator cannot set a
@@ -35,7 +36,9 @@ def choose_atol(deviation, margin=MARGIN):
     return round(math.ceil(round(v / step, 9)) * step, 12)
 
 
-def justify(sim, ref, floor=None):
+def justify(sim, ref, floor=None, require_top1=True):
+    """require_top1=False is for tensors that are not class scores (the #104
+    anchor models): top-1 agreement is still recorded, never required."""
     sim, ref = np.asarray(sim, np.float64).reshape(-1), np.asarray(ref, np.float64).reshape(-1)
     deviation = float(np.max(np.abs(sim - ref)))
     peak = float(np.max(np.abs(ref)))
@@ -53,7 +56,7 @@ def justify(sim, ref, floor=None):
     if atol > MAX_FRACTION_OF_PEAK * peak:
         raise SystemExit(f'FAIL: atol {atol} exceeds {MAX_FRACTION_OF_PEAK:.0%} of peak '
                          f'|reference| {peak}; tolerance could not discriminate wrong outputs')
-    if not basis['simulator_vs_reference']['top1_match']:
+    if require_top1 and not basis['simulator_vs_reference']['top1_match']:
         raise SystemExit('FAIL: simulator top-1 disagrees with the fp32 reference')
     return basis
 
