@@ -33,6 +33,14 @@ if [ "$1" = tee ]; then
 fi
 exec "$@"
 """
+FAKE_PGREP = """#!/bin/sh
+# the foreign-process check answers from FAKE_FOREIGN; every other pgrep is the real one
+case "$*" in
+  *cg-ground*) echo "63 [blkcg_punt_bio]"     # a kernel thread the pattern always matches on the board
+               [ -n "$FAKE_FOREIGN" ] && echo "4242 $FAKE_FOREIGN"; exit 0 ;;
+esac
+exec /usr/bin/pgrep "$@"
+"""
 FAKE_TASKSET = """#!/bin/sh
 shift 2
 exec "$@"
@@ -81,7 +89,8 @@ class LimitsBoardTest(unittest.TestCase):
                 (self.tmp / name / f).write_text(v + '\n')
         b = self.tmp / 'bin'
         b.mkdir()
-        for name, body in (('sudo', FAKE_SUDO), ('taskset', FAKE_TASKSET), ('fake_probe', FAKE_PROBE)):
+        for name, body in (('sudo', FAKE_SUDO), ('taskset', FAKE_TASKSET), ('fake_probe', FAKE_PROBE),
+                           ('pgrep', FAKE_PGREP)):
             (b / name).write_text(body)
             (b / name).chmod(0o755)
         self.state = self.tmp / 'state'
@@ -128,6 +137,7 @@ class LimitsBoardTest(unittest.TestCase):
         pre = json.loads((smoke / 'smoke_D534_memory' / 'clocks_pre.json').read_text())
         self.assertEqual((pre['ddr']['cur_freq'], pre['a72']['scaling_min_freq']), ('534000000', '2208000'))
         self.assertEqual(pre['soc_temp_mc'], 51000)
+        self.assertEqual(pre['foreign_processes'], [])                     # the shared-board check ran, clean
         prov = json.loads((smoke / 'smoke_ref_resnet50' / 'provenance.json').read_text())
         self.assertEqual(prov['model_file'], 'artifacts/resnet50_rk3576.rknn')
         self.assertFalse(prov['corun'])
@@ -203,6 +213,20 @@ class LimitsBoardTest(unittest.TestCase):
         ends = (out / 'invocations.log').read_text().splitlines()
         self.assertEqual(ends[2:], ['INV_END c_cut ok', 'INV_END d_new ok'])
         self.assert_restored()
+
+    def test_measured_run_refuses_while_another_project_runs(self):
+        for cmd in ('run-all', 'resume', 'run-all-inner'):
+            r = self.run_board(cmd, PATH=self.stub_git(), FAKE_FOREIGN='cg-run /var/tmp/cg-rock4d-x')
+            self.assertNotEqual(r.returncode, 0, cmd)
+            self.assertIn("another project's processes", r.stderr, cmd)
+            self.assertFalse((self.tmp / 'out').exists(), cmd)
+        self.assert_restored()
+
+    def test_foreign_process_recorded_in_snapshots(self):
+        r = self.run_board('smoke', FAKE_FOREIGN='cg-ground sleep 999')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pre = json.loads((next(self.state.glob('smoke_*')) / 'smoke_ref_kws' / 'clocks_pre.json').read_text())
+        self.assertEqual(pre['foreign_processes'], ['4242 cg-ground sleep 999'])
 
     def test_resume_without_a_schedule_refuses(self):
         r = self.run_board('run-all-inner', RESUME='1', PATH=self.stub_git())

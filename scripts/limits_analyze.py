@@ -312,6 +312,8 @@ def integrity(rec, meta, rows, pre, post, prov):
         'corun_as_scheduled': (prov.get('corun') is True) == (rec['variant'] == 'q2_corun'),
         'preregistration_committed': bool(prov.get('preregistration_blob')),
         # board stability: an invocation spanning a boot is void (provenance, both snapshots: one boot id)
+        # shared board: no other project's process (limits_board.sh FOREIGN) before or after the invocation
+        'no_foreign_processes': pre.get('foreign_processes') == [] and post.get('foreign_processes') == [],
         'single_boot_invocation': bool(prov.get('boot_id')) and prov.get('boot_id') == pre.get('boot_id')
                                   == post.get('boot_id'),
     }

@@ -352,7 +352,8 @@ class Validity(unittest.TestCase):
         clocks = {'npu': {'cur_freq': '500000000', 'min_freq': '500000000', 'max_freq': '500000000'},
                   'ddr': {'cur_freq': '1320000000', 'min_freq': '1320000000', 'max_freq': '1320000000'},
                   'a72': {'scaling_cur_freq': '2208000', 'scaling_min_freq': '2208000',
-                          'scaling_max_freq': '2208000'}, 'soc_temp_mc': 51000, 'boot_id': 'boot-a'}
+                          'scaling_max_freq': '2208000'}, 'soc_temp_mc': 51000, 'boot_id': 'boot-a',
+                  'foreign_processes': []}
         if rows is None:
             rows = []
             for run in range(3):
@@ -410,6 +411,16 @@ class Validity(unittest.TestCase):
             self.write(Path(t), post=post)
             rec = la.load_invocation(Path(t), self.LINE)
         self.assertFalse(rec['integrity']['single_boot_invocation'])
+        self.assertFalse(rec['integrity']['valid'])
+
+    def test_foreign_process_voids_the_invocation(self):
+        with tempfile.TemporaryDirectory() as t:
+            _, clocks = self.write(Path(t))
+            post = json.loads(json.dumps(clocks))
+            post['foreign_processes'] = ['4242 cg-run x']        # another project started during the invocation
+            self.write(Path(t), post=post)
+            rec = la.load_invocation(Path(t), self.LINE)
+        self.assertFalse(rec['integrity']['no_foreign_processes'])
         self.assertFalse(rec['integrity']['valid'])
 
     def test_run_without_committed_preregistration_invalid(self):

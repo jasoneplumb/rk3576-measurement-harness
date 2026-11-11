@@ -14,6 +14,12 @@
 # reference check the run is refused (the runtime can return success on an input
 # it did not consume, #105 smoke), and every clock is restored.
 #
+# The board is shared. While another project's processes run (pgrep -af "$FOREIGN",
+# default 'cg_|cg-ground|cg-run': commonground-device-bringup), a measured run refuses to
+# start, and every clock snapshot records the match list, so an invocation that
+# overlaps one is void. Kernel threads ("PID [name]") are excluded: the board's
+# [blkcg_punt_bio] always matches 'cg_'. That project's users and files are never touched.
+#
 # Governors are never changed: min = max leaves each governor one choice. sudo
 # is used only to write NPU/dmc min_freq/max_freq and policy4 scaling_min_freq/
 # scaling_max_freq, and to restore them. Originals are saved before the first
@@ -32,7 +38,7 @@
 #   run-all-inner         internal
 #
 # Environment overrides (defaults are the ROCK 4D's paths; tests use a fake sysfs):
-#   NPU DMC POLICY POLICY0 THERMAL STATE OUT PY PROBE STREAM TASKSET SETTLE SEED PREREG
+#   NPU DMC POLICY POLICY0 THERMAL STATE OUT PY PROBE STREAM TASKSET SETTLE SEED PREREG FOREIGN
 set -e
 PY=${PY:-python3}
 PROBE=${PROBE:-artifacts/rknn_phase_probe}
@@ -48,6 +54,8 @@ THERMAL=${THERMAL:-/sys/class/thermal/thermal_zone0}     # soc-thermal on this b
 SETTLE=${SETTLE:-10}
 SEED=${SEED:-104}
 PREREG=${PREREG:-docs/preregistration-limits.md}   # must be tracked before any measured run
+FOREIGN=${FOREIGN:-'cg_|cg-ground|cg-run'}          # another project's processes (operator rule, #105)
+export FOREIGN                # read from the environment, never argv, so no checker matches itself
 NPU_FLOOR=300000000           # the lowest level of each domain: writing min to it is always legal
 DDR_FLOOR=534000000
 CPU_FLOOR=408000
@@ -58,6 +66,10 @@ registered() {    # a measured run needs the pre-registration committed in this 
     fail "$PREREG is not committed here; a measured run needs the merged pre-registration (#104 Phase 2)"
 }
 log() { echo "$(date -u +%FT%TZ) $*" >> "$STATE/progress.log"; }
+alone() {         # a measured run refuses to start while another project's processes run
+  m=$(pgrep -af "$FOREIGN" | grep -Ev '^[0-9]+ \[[^]]*\]$' || true)
+  [ -z "$m" ] || fail "another project's processes are running (pgrep -af \$FOREIGN): $m"
+}
 idle() { pgrep -f "[r]knn_phase_probe|[s]cripts/benchmark.py|[a]rtifacts/stream|[r]knn_benchmark" > /dev/null \
            && fail "a workload is running" || true; }
 sysfs_write() {   # $1: value, $2: file. Returns nonzero instead of exiting (a failed cell never aborts the run).
@@ -118,9 +130,10 @@ guard() {         # every pinning path: restore on exit, including a signal
   trap 'exit 130' INT TERM HUP
 }
 
-clocks_json() {   # $1: output JSON. Requested levels of all three domains, A53 policy, one thermal zone.
+clocks_json() {   # $1: output JSON. Requested levels of all three domains, A53 policy, one thermal zone,
+  # the boot id, and the foreign-process check (None if pgrep could not run: the analyzer voids it).
   "$PY" - "$1" "$NPU" "$DMC" "$POLICY" "$POLICY0" "$THERMAL" <<'EOF'
-import json, sys, time
+import json, os, re, subprocess, sys, time
 from pathlib import Path
 out, npu, dmc, pol, pol0, thermal = sys.argv[1:]
 def read(d, names):
@@ -129,10 +142,17 @@ dev = ('governor', 'min_freq', 'max_freq', 'cur_freq')
 cpu = ('scaling_governor', 'scaling_min_freq', 'scaling_max_freq', 'scaling_cur_freq')
 t = read(thermal, ('type', 'temp'))
 boot = Path('/proc/sys/kernel/random/boot_id')
+try:
+    r = subprocess.run(['pgrep', '-af', os.environ['FOREIGN']], capture_output=True, text=True)
+    foreign = ([ln for ln in r.stdout.splitlines() if ln.strip() and not re.fullmatch(r'\d+ \[[^\]]*\]', ln)]
+               if r.returncode in (0, 1) else None)      # kernel threads excluded, as in alone()
+except (OSError, KeyError):
+    foreign = None
 Path(out).write_text(json.dumps({'npu': read(npu, dev), 'ddr': read(dmc, dev), 'a72': read(pol, cpu),
                                  'a53': read(pol0, cpu), 'soc_thermal_type': t['type'],
                                  'soc_temp_mc': int(t['temp']) if t['temp'] else None,
                                  'boot_id': boot.read_text().strip() if boot.exists() else None,
+                                 'foreign_pattern': os.environ.get('FOREIGN'), 'foreign_processes': foreign,
                                  'clock_monotonic_s': time.monotonic()}, indent=2) + '\n')
 EOF
 }
@@ -313,6 +333,7 @@ case "${1:-}" in
     ;;
   run-all)
     idle
+    alone
     registered
     [ ! -e "$OUT" ] || fail "$OUT exists; archive it first"
     [ -x "$PROBE" ] || fail "$PROBE missing; run '$0 build' first"
@@ -323,6 +344,7 @@ case "${1:-}" in
     ;;
   resume)
     idle
+    alone
     registered
     [ -s "$OUT/schedule.txt" ] || fail "$OUT/schedule.txt missing; nothing to resume (use run-all)"
     if [ -s "$STATE/run_all.pid" ] && kill -0 "$(cat "$STATE/run_all.pid")" 2>/dev/null; then fail "run_all is alive"; fi
@@ -333,6 +355,7 @@ case "${1:-}" in
     echo "RESUME_STARTED pid $(cat "$STATE/run_all.pid")"
     ;;
   run-all-inner)
+    alone
     registered
     mkdir -p "$OUT"
     guard
