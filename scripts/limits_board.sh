@@ -6,6 +6,13 @@
 # taskset. Before and after every invocation the three requested levels
 # (cur/min/max) and one SoC thermal zone are snapshotted. Cell order and the
 # order inside each cell come from a seed (scripts/limits_analyze.py schedule).
+# Timing invocations run with COLLECT_PERF off; perf-on invocations exist only at
+# the reference cell, as the perturbed run_duration diagnostic.
+#
+# A measured run first runs a correctness preflight at the reference cell: every
+# workload, normal and zero-copy I/O, a few calls each. If any output fails its
+# reference check the run is refused (the runtime can return success on an input
+# it did not consume, #105 smoke), and every clock is restored.
 #
 # Governors are never changed: min = max leaves each governor one choice. sudo
 # is used only to write NPU/dmc min_freq/max_freq and policy4 scaling_min_freq/
@@ -15,7 +22,8 @@
 #   probe                 read-only capability dump (no sudo)
 #   sudo-check            verify non-interactive sudo with a no-op write
 #   build                 build the probe on the board (scripts/build_rknn_phase_probe.sh)
-#   smoke                 NOT DATA: short invocations at NPU 300/950 (+ DDR checks), then restore
+#   smoke                 NOT DATA: short perf-off invocations for the manipulation checks, then restore
+#   preflight             the measured run's correctness preflight on its own (pins the reference, restores)
 #   schedule              the registered invocation order
 #   run-all               detach: both passes (refuses if $OUT exists)
 #   status                progress of the detached run
@@ -23,7 +31,7 @@
 #   run-all-inner         internal
 #
 # Environment overrides (defaults are the ROCK 4D's paths; tests use a fake sysfs):
-#   NPU DMC POLICY POLICY0 THERMAL STATE OUT PY PROBE STREAM TASKSET SETTLE SEED DDR534 PREREG
+#   NPU DMC POLICY POLICY0 THERMAL STATE OUT PY PROBE STREAM TASKSET SETTLE SEED PREREG
 set -e
 PY=${PY:-python3}
 PROBE=${PROBE:-artifacts/rknn_phase_probe}
@@ -38,7 +46,6 @@ POLICY0=${POLICY0:-/sys/devices/system/cpu/cpufreq/policy0}
 THERMAL=${THERMAL:-/sys/class/thermal/thermal_zone0}     # soc-thermal on this board
 SETTLE=${SETTLE:-10}
 SEED=${SEED:-104}
-DDR534=${DDR534:-0}           # 1: DDR 534 MHz joins the grid (pre-registration decides)
 PREREG=${PREREG:-docs/preregistration-limits.md}   # must be tracked before any measured run
 NPU_FLOOR=300000000           # the lowest level of each domain: writing min to it is always legal
 DDR_FLOOR=534000000
@@ -181,6 +188,28 @@ invocation() {    # $1 dir, $2 workload, $3 io, $4 perf, $5 variant, $6 schedule
   return $rc
 }
 
+preflight() {     # $1: output root. Any incorrect reference-cell output refuses the measured run.
+  # shellcheck disable=SC2046  # "npu ddr cpu" is a word list by design
+  set -- "$1" $("$PY" scripts/limits_analyze.py reference)
+  root=$1/preflight npu=$2 ddr=$3 cpu=$4
+  cell="N${npu}_D${ddr}_C${cpu}"
+  log "PREFLIGHT $cell"
+  pin "$npu" "$ddr" "$cpu" || fail "preflight: pin write failed; refusing the measured run"
+  sleep "$SETTLE"
+  pins_hold "$npu" "$ddr" "$cpu" || fail "preflight: the reference pin did not hold; refusing the measured run"
+  for w in $("$PY" scripts/limits_analyze.py workloads); do
+    for io in normal zerocopy; do
+      id="preflight_${w}_$io"
+      if ! invocation "$root/$id" "$w" "$io" off main "0 $cell $npu $ddr $cpu $w $io off main $id" \
+             --warmup 2 --iterations 5 --repeats 1 < /dev/null; then
+        log "PREFLIGHT_FAILED $id"
+        fail "preflight: $w ($io) failed its reference check (see $root/$id/probe.log); refusing the measured run"
+      fi
+    done
+  done
+  log "PREFLIGHT_OK"
+}
+
 run_schedule() {  # $1: schedule file, $2: output root, then extra probe args (smoke counts)
   sched=$1 root=$2
   shift 2
@@ -208,21 +237,23 @@ run_schedule() {  # $1: schedule file, $2: output root, then extra probe args (s
 }
 
 schedule() {
-  if [ "$DDR534" = 1 ]; then "$PY" scripts/limits_analyze.py schedule --seed "$SEED" --ddr-534
-  else "$PY" scripts/limits_analyze.py schedule --seed "$SEED"; fi
+  "$PY" scripts/limits_analyze.py schedule --seed "$SEED"
 }
 
-smoke_schedule() {   # NOT DATA. Anchors at NPU 300 and 950 (DDR 2736); the memory anchor at DDR 1320 and 534;
-  # zero-copy and perf-off at the reference for every anchor; every real workload once at the reference.
+smoke_schedule() {   # NOT DATA. Perf-off timing for every manipulation check and each anchor's purity:
+  # the anchors at NPU 300, DDR 534 and A72 1008 (each against the reference), the memory anchor at DDR 1320;
+  # at the reference, every workload in normal and zero-copy I/O (perf off) and once with perf on.
   for w in sync compute memory datamove; do
-    for n in 300 950; do echo "0 N${n}_D2736_C2208 $n 2736 2208 $w normal on main smoke_N${n}_$w"; done
+    echo "0 N300_D2736_C2208 300 2736 2208 $w normal off main smoke_N300_$w"
+    echo "0 N950_D534_C2208 950 534 2208 $w normal off main smoke_D534_$w"
+    echo "0 N950_D2736_C1008 950 2736 1008 $w normal off main smoke_C1008_$w"
   done
-  for d in 1320 534; do echo "0 N950_D${d}_C2208 950 $d 2208 memory normal on main smoke_D${d}_memory"; done
-  for w in sync compute memory datamove tiny_cnn kws mnv2_fp16 mnv2_i8 resnet50; do
-    echo "0 N950_D2736_C2208 950 2736 2208 $w normal on main smoke_ref_${w}"
-    echo "0 N950_D2736_C2208 950 2736 2208 $w zerocopy on main smoke_ref_${w}_zc"
+  echo "0 N950_D1320_C2208 950 1320 2208 memory normal off main smoke_D1320_memory"
+  for w in $("$PY" scripts/limits_analyze.py workloads); do
+    echo "0 N950_D2736_C2208 950 2736 2208 $w normal off main smoke_ref_${w}"
+    echo "0 N950_D2736_C2208 950 2736 2208 $w zerocopy off main smoke_ref_${w}_zc"
+    echo "0 N950_D2736_C2208 950 2736 2208 $w normal on main smoke_ref_${w}_perf"
   done
-  echo "0 N950_D2736_C2208 950 2736 2208 compute normal off main smoke_ref_compute_noperf"
 }
 
 mkdir -p "$STATE"
@@ -254,6 +285,13 @@ case "${1:-}" in
     "$PY" scripts/limits_analyze.py summarize "$d"
     echo "SMOKE_DONE $d (NOT DATA)"
     ;;
+  preflight)
+    idle
+    [ -x "$PROBE" ] || fail "$PROBE missing; run '$0 build' first"
+    guard
+    preflight "$STATE/preflight_$(date -u +%Y%m%dT%H%M%SZ)"
+    echo "PREFLIGHT_OK"
+    ;;
   schedule)
     schedule
     ;;
@@ -271,7 +309,8 @@ case "${1:-}" in
     registered
     mkdir -p "$OUT"
     guard
-    log "START seed $SEED ddr534 $DDR534 settle $SETTLE git $(git rev-parse HEAD)"
+    log "START seed $SEED settle $SETTLE git $(git rev-parse HEAD)"
+    preflight "$OUT"
     schedule > "$OUT/schedule.txt"
     run_schedule "$OUT/schedule.txt" "$OUT"
     log DONE
@@ -285,6 +324,6 @@ case "${1:-}" in
   restore)
     restore
     ;;
-  *) echo "usage: $0 probe | sudo-check | build | smoke | schedule | run-all | status | restore" >&2
+  *) echo "usage: $0 probe | sudo-check | build | smoke | preflight | schedule | run-all | status | restore" >&2
      exit 2 ;;
 esac

@@ -4,26 +4,39 @@ synchronization and data movement? (docs/preregistration-limits.md)
 
 The method manipulates clocks per phase; it adds no counter. scripts/
 rknn_phase_probe.c times each call's phases on the host clock (t_set, t_run,
-t_get) and reads the DRIVER-REPORTED run_duration. scripts/limits_board.sh pins
-the NPU devfreq, the DDR devfreq (dmc) and the A72 policy (min = max) per clock
-cell, and runs the probe once per (workload, I/O mode, perf flag, variant) in
-each cell.
+t_get) and, only when the context collects perf data, reads the DRIVER-REPORTED
+run_duration. scripts/limits_board.sh pins the NPU devfreq, the DDR devfreq
+(dmc) and the A72 policy (min = max) per clock cell, and runs the probe once per
+(workload, I/O mode, perf flag, variant) in each cell.
+
+Timing cells run with COLLECT_PERF OFF: the board smoke showed the flag adds
+18-31 % to rknn_run (#105). run_duration comes only from separate perf-on
+invocations at the reference cell; they are labelled perturbed and
+driver-reported, and enter no fit.
 
 Definitions (each one is a manipulation, not a label):
-  compute          component of run_duration that scales with 950 / f_NPU
-  memory           component of run_duration that scales with 2736 / f_DDR
-  synchronization  t_run - run_duration (per call), plus the near-empty anchor's
-                   fixed intercept; its sensitivity to A72 2208 vs 1008 MHz
+  compute          component of perf-off t_run that scales with 950 / f_NPU (b)
+  memory           component of perf-off t_run that scales with 2736 / f_DDR (c)
+  synchronization  the fixed per-call cost: the fit intercept a of perf-off t_run
+                   (scales with neither clock), with its CI; and the near-empty
+                   sync anchor's perf-off t_run with its sensitivity to the NPU,
+                   DDR and A72 clocks
   data movement    t_set + t_get; normal minus zero-copy I/O
 Fit per workload and phase on cell medians: t = a + b*(950/f_NPU) + c*(2736/f_DDR),
 plus an interaction term d*(950/f_NPU)*(2736/f_DDR) to test the additive model.
 Shares at the reference point (NPU 950 / DDR 2736 / A72 2208 MHz) with
 bootstrap CIs over runs (each run = 200 measured calls).
 
+t_run - run_duration (driver_gap) is reported as a diagnostic only, from the
+perf-on cells: the smoke showed it is a few us in every cell, so it does not
+measure synchronization.
+
 run_duration is driver-reported, never measured accelerator time. Stdlib only,
 so it runs on the host over pulled board results.
 
-  schedule --seed N [--ddr-534]      the registered invocation order (board script input)
+  schedule --seed N                  the registered invocation order (board script input)
+  workloads                          every workload name, one per line
+  reference                          the reference cell: NPU DDR A72 MHz
   workload-args NAME                 the probe arguments for one workload
   summarize DIR                      descriptive per-invocation medians (smoke / status; NOT the analysis)
   analyze --runs DIR --out FILE      the report
@@ -41,9 +54,9 @@ from resnet50_bimodality_analyze import guarded, jsonl, overall
 # docs/preregistration-limits.md (#104 Phase 2, merged before any measured run) fixes
 # them; that document, not this file, is the record of what was fixed in advance.
 NPU_MHZ = (300, 500, 700, 950)
-DDR_MHZ = (1320, 1968, 2736)
-DDR_OPTIONAL_MHZ = 534          # in the grid only if the smoke showed the pin holds (prereg decides)
+DDR_MHZ = (534, 1320, 1968, 2736)   # 534 held in the smoke and is the only level with memory leverage
 REF_NPU, REF_DDR, REF_CPU = 950, 2736, 2208
+LOW_DDR = min(DDR_MHZ)
 CPU_LOW_MHZ = 1008              # the one A72 sensitivity cell, at the reference NPU/DDR corner
 A72_CPUS = [4, 5, 6, 7]
 A53_CPUS = [0, 1, 2, 3]         # Q2 submitter, as #20 (STREAM on the A72 cluster)
@@ -52,16 +65,17 @@ PASSES = (1, 2)
 BOOTSTRAP = 2000
 BOOT_SEED = 104
 
-M1_MIN_RATIO = 2.5              # compute anchor run_duration(300) / run_duration(950) at DDR 2736 (ideal 3.17)
-M2_MIN_RATIO = 1.4              # memory anchor run_duration(1320) / run_duration(2736) at NPU 950 (ideal 2.07)
-M3_MAX_SPREAD = 0.10            # sync anchor t_run - run_duration: max / min - 1 over all NPU x DDR cells
-M4_MIN_REMOVED = 0.80           # datamove anchor: 1 - (t_set+t_get)_zerocopy / (t_set+t_get)_normal at the reference
+# Manipulation-check thresholds: half the post-fix smoke effect (docs/preregistration-limits.md).
+M1_MIN_RATIO = 1.6              # compute anchor perf-off t_run(NPU 300) / t_run(950) at DDR 2736 (ideal 3.17)
+M2_MIN_RATIO = 1.6              # memory anchor perf-off t_run(DDR 534) / t_run(2736) at NPU 950 (ideal 5.12)
+M3_MIN_RATIO = 1.3              # datamove anchor perf-off t_set + t_get, A72 1008 / 2208 (ideal 2.19)
+M4_MIN_REMOVED = 0.40           # datamove anchor: 1 - (t_set+t_get)_zerocopy / (t_set+t_get)_normal at the reference
 INTERACTION_MIN_SHARE = 0.05    # |d| / fitted t at the reference: an interaction smaller than this is not practical
 PERTURB_MAX = 0.05              # COLLECT_PERF on/off: |t_run(on) / t_run(off) - 1| above this (CI excluding 1) flags it
-LOCALIZE_SPLIT = 0.5            # Q1/Q2: device share of an effect above / below this, CI-wise
-DOMINANT_SHARE = 0.5            # P1/P2: host (or device) share of the reference call, CI-wise
-P1_HOST_DOMINATED = ('tiny_cnn', 'kws')
-P2_DEVICE_DOMINATED = ('resnet50', 'mnv2_fp16')
+LOCALIZE_SPLIT = 0.5            # Q1/Q2: t_run share of an effect above / below this, CI-wise
+DOMINANT_SHARE = 0.5            # P1/P2: share of the modelled reference call, CI-wise
+P1_FIXED_DOMINATED = ('tiny_cnn', 'kws')
+P2_CLOCK_DOMINATED = ('resnet50', 'mnv2_fp16')
 
 ANCHORS = ('sync', 'compute', 'memory', 'datamove')
 # Real workloads: the existing measured artifacts and their registered contracts.
@@ -83,7 +97,9 @@ WORKLOADS = {
     'resnet50': {'model': 'artifacts/resnet50_rk3576.rknn', 'input': 'artifacts/resnet50_input.npy',
                  'reference': 'artifacts/resnet50_reference.npy', 'atol': 0.06, 'rtol': 0.0, 'check': 'tolerance'},
 }
-PHASES = ('t_set', 't_run', 't_get', 'run_duration', 'sync', 'data_movement', 'total')
+# Every derived per-call phase; run_duration and driver_gap exist only on perf-on rows.
+PHASES = ('t_set', 't_run', 't_get', 'data_movement', 'total', 'run_duration', 'driver_gap')
+FIT_PHASES = ('t_run', 't_set', 't_get', 'data_movement', 'total')     # perf-off grid fits
 
 
 def tolerance(name, root='.'):
@@ -104,31 +120,29 @@ def workload_args(name, root='.'):
 
 # --- schedule --------------------------------------------------------------------------
 
-def ddr_levels(with_534):
-    return ((DDR_OPTIONAL_MHZ,) if with_534 else ()) + DDR_MHZ
-
-
 def cell_id(npu, ddr, cpu):
     return f'N{npu}_D{ddr}_C{cpu}'
 
 
-def cells(ddr_levels=DDR_MHZ):
-    """Every clock cell with its invocations (workload, io, perf, variant)."""
+def cells():
+    """Every clock cell with its invocations (workload, io, perf, variant). Every timing
+    invocation runs with COLLECT_PERF off; the perf-on invocations (reference cell only)
+    are the perturbed, driver-reported run_duration diagnostic."""
     out = {}
     wl = list(WORKLOADS)
     for npu in NPU_MHZ:
-        for ddr in ddr_levels:
-            inv = [(w, 'normal', 'on', 'main') for w in wl]
+        for ddr in DDR_MHZ:
+            inv = [(w, 'normal', 'off', 'main') for w in wl]
             if (npu, ddr) == (REF_NPU, REF_DDR):
-                inv += [(w, 'normal', 'off', 'main') for w in wl]          # COLLECT_PERF perturbation control
-                inv += [(w, 'zerocopy', 'on', 'main') for w in wl]
-                inv += [('resnet50', 'normal', 'on', 'q2_alone'), ('resnet50', 'normal', 'on', 'q2_corun')]
-            elif npu == REF_NPU and ddr == min(ddr_levels):
-                inv += [(w, 'zerocopy', 'on', 'main') for w in wl]         # zero-copy at the low DDR extreme
+                inv += [(w, 'normal', 'on', 'main') for w in wl]           # run_duration, perturbed
+                inv += [(w, 'zerocopy', 'off', 'main') for w in wl]
+                inv += [('resnet50', 'normal', 'off', 'q2_alone'), ('resnet50', 'normal', 'off', 'q2_corun')]
+            elif (npu, ddr) == (REF_NPU, LOW_DDR):
+                inv += [(w, 'zerocopy', 'off', 'main') for w in wl]        # zero-copy at the low DDR extreme
             out[cell_id(npu, ddr, REF_CPU)] = {'npu': npu, 'ddr': ddr, 'cpu': REF_CPU, 'invocations': inv}
     out[cell_id(REF_NPU, REF_DDR, CPU_LOW_MHZ)] = {
         'npu': REF_NPU, 'ddr': REF_DDR, 'cpu': CPU_LOW_MHZ,
-        'invocations': [(w, 'normal', 'on', 'main') for w in wl]}
+        'invocations': [(w, 'normal', 'off', 'main') for w in wl]}
     return out
 
 
@@ -136,10 +150,10 @@ def invocation_id(p, cell, w, io, perf, variant):
     return f'p{p}_{cell}_{w}_{io}_{perf}_{variant}'
 
 
-def schedule(seed, ddr_levels=DDR_MHZ):
+def schedule(seed):
     """Each pass shuffles the cell order, then each cell's invocations, with
     random.Random(seed * 10 + pass). Lines: pass cell npu ddr cpu workload io perf variant id."""
-    grid = cells(ddr_levels)
+    grid = cells()
     lines = []
     for p in PASSES:
         rng = random.Random(seed * 10 + p)
@@ -163,13 +177,13 @@ def median(v):
 
 
 def derived(row):
-    """Per-call phases in us. sync and the run_duration-based phases are None
-    when the driver reported no run_duration (perf off)."""
+    """Per-call phases in us. run_duration and driver_gap are None when the driver
+    reported no run_duration (perf off)."""
     rd = row.get('run_duration_us')
     return {'t_set': row['t_set_us'], 't_run': row['t_run_us'], 't_get': row['t_get_us'],
-            'run_duration': rd, 'sync': None if rd is None else row['t_run_us'] - rd,
             'data_movement': row['t_set_us'] + row['t_get_us'],
-            'total': row['t_set_us'] + row['t_run_us'] + row['t_get_us']}
+            'total': row['t_set_us'] + row['t_run_us'] + row['t_get_us'],
+            'run_duration': rd, 'driver_gap': None if rd is None else row['t_run_us'] - rd}
 
 
 def run_medians(rows):
@@ -315,7 +329,8 @@ def load_runs(root):
 
 # --- cell values and the bootstrap ------------------------------------------------------------
 
-def key(w, npu, ddr, cpu=REF_CPU, io='normal', perf='on', variant='main'):
+def key(w, npu=REF_NPU, ddr=REF_DDR, cpu=REF_CPU, io='normal', perf='off', variant='main'):
+    """An invocation's cell key; the default is the uninstrumented (perf-off) reference."""
     return (w, npu, ddr, cpu, io, perf, variant)
 
 
@@ -354,7 +369,7 @@ class Resampler:
 
 
 def bootstrap(idx, keys, stat, n=BOOTSTRAP, passes=PASSES, seed=BOOT_SEED):
-    """(point, CI, replicates) of stat({key: runs}); a replicate whose stat fails is dropped."""
+    """(point, replicates) of stat({key: runs}); a replicate whose stat fails is dropped."""
     point_data = {k: pooled(idx, k, passes) for k in keys}
     point = stat(point_data)
     rs = Resampler(idx, seed)
@@ -373,16 +388,16 @@ def ci_of(reps, field=None):
 
 # --- per-workload decomposition ----------------------------------------------------------------
 
-def grid_points(idx, w, ddr_levels):
-    """(points, missing): the registered NPU x DDR grid cells with and without valid runs."""
-    grid = [(npu, ddr) for npu in NPU_MHZ for ddr in ddr_levels]
+def grid_points(idx, w):
+    """(points, missing): the registered NPU x DDR grid cells with and without valid perf-off runs."""
+    grid = [(npu, ddr) for npu in NPU_MHZ for ddr in DDR_MHZ]
     return ([g for g in grid if pooled(idx, key(w, *g))], [g for g in grid if not pooled(idx, key(w, *g))])
 
 
-def workload_fit(idx, w, phase, ddr_levels, n=BOOTSTRAP):
+def workload_fit(idx, w, phase, n=BOOTSTRAP):
     """Fitted only on the complete registered grid: a missing (invalid) cell is
     reported, never fitted around."""
-    pts, missing = grid_points(idx, w, ddr_levels)
+    pts, missing = grid_points(idx, w)
     if missing:
         return {'points': len(pts), 'fitted': False, 'missing_cells': [list(m) for m in missing]}
     keys = [key(w, npu, ddr) for npu, ddr in pts]
@@ -404,94 +419,134 @@ def workload_fit(idx, w, phase, ddr_levels, n=BOOTSTRAP):
             'interacting': interacting, 'bootstrap_replicates': len(reps)}
 
 
-def shares(idx, w, ddr_levels, n=BOOTSTRAP):
-    """Shares of the modelled call at the reference: compute (b of run_duration),
-    memory (c), NPU-fixed (a: driver-reported time that scales with neither clock),
-    synchronization (median t_run - run_duration at the reference cell) and data
-    movement (median t_set + t_get there)."""
-    pts, missing = grid_points(idx, w, ddr_levels)
+SHARE_PARTS = ('compute', 'memory', 'sync', 'data_movement')
+
+
+def shares(idx, w, n=BOOTSTRAP):
+    """Shares of the modelled perf-off call at the reference: compute (b of the t_run
+    fit), memory (c), synchronization (a: the fixed per-call cost that scales with
+    neither clock) and data movement (median t_set + t_get at the reference cell).
+    Also the two sums the predictions test: clock-scaled (b + c) and fixed + data
+    movement (a + t_set + t_get)."""
+    pts, missing = grid_points(idx, w)
     if missing:
         raise ValueError(f'grid cells missing: {missing}')
     keys = [key(w, npu, ddr) for npu, ddr in pts]
-    ref = key(w, REF_NPU, REF_DDR)
+    ref = key(w)
 
     def stat(data):
-        vals = [cell_value(data[k], 'run_duration') for k in keys]
+        vals = [cell_value(data[k], 't_run') for k in keys]
         if any(v is None for v in vals):
             raise ValueError('missing cell')
         f = fit(pts, vals)
-        comp = {'compute': f['b'], 'memory': f['c'], 'npu_fixed': f['a'],
-                'sync': cell_value(data[ref], 'sync'), 'data_movement': cell_value(data[ref], 'data_movement')}
+        comp = dict(zip(SHARE_PARTS, (f['b'], f['c'], f['a'], cell_value(data[ref], 'data_movement'))))
         total = sum(comp.values())
         return {**{f'{k}_us': v for k, v in comp.items()}, 'modelled_total_us': total,
                 'observed_total_us': cell_value(data[ref], 'total'),
-                **{f'{k}_share': v / total for k, v in comp.items()}}
+                **{f'{k}_share': v / total for k, v in comp.items()},
+                'clock_scaled_share': (comp['compute'] + comp['memory']) / total,
+                'fixed_and_data_movement_share': (comp['sync'] + comp['data_movement']) / total}
     try:
         point, reps = bootstrap(idx, keys, stat, n)
-    except (TypeError, ZeroDivisionError) as e:   # a phase missing (e.g. no run_duration) or a zero total
+    except (TypeError, ZeroDivisionError) as e:   # a phase missing at the reference, or a zero total
         raise ValueError(f'reference cell incomplete: {e}') from e
     return {'point': point, 'ci': {f: ci_of(reps, f) for f in point}, 'bootstrap_replicates': len(reps)}
+
+
+def value(idx, k, phase, n=BOOTSTRAP):
+    """One cell's value of a phase, with a bootstrap CI over runs."""
+    if not pooled(idx, k):
+        return None
+    point, reps = bootstrap(idx, [k], lambda data: cell_value(data[k], phase), n)
+    return None if point is None else {'us': point, 'ci': ci(reps)}
 
 
 def compare(idx, k_num, k_den, phase, n=BOOTSTRAP):
     """Ratio of two cells' values of a phase, with a bootstrap CI over runs."""
     if not pooled(idx, k_num) or not pooled(idx, k_den):
         return None
-    point, reps = bootstrap(idx, [k_num, k_den],
-                            lambda data: cell_value(data[k_num], phase) / cell_value(data[k_den], phase), n)
+    try:
+        point, reps = bootstrap(idx, [k_num, k_den],
+                                lambda data: cell_value(data[k_num], phase) / cell_value(data[k_den], phase), n)
+    except (TypeError, ZeroDivisionError):     # the phase is absent in one cell (e.g. run_duration with perf off)
+        return None
     return {'ratio': point, 'ci': ci(reps)}
 
 
 def effect_split(idx, k_a, k_b, n=BOOTSTRAP):
-    """Decompose total(k_a) - total(k_b) into run_duration, sync and data movement,
-    each with a CI; localization from the device (run_duration) share of the effect."""
+    """Decompose total(k_a) - total(k_b) into t_run (the rknn_run wall, perf off) and
+    data movement (t_set + t_get), each with a CI; localization from the t_run share
+    of the effect."""
     if not pooled(idx, k_a) or not pooled(idx, k_b):
         return None
 
     def stat(data):
         d = {ph: cell_value(data[k_a], ph) - cell_value(data[k_b], ph)
-             for ph in ('total', 'run_duration', 'sync', 'data_movement')}
-        d['device_share'] = d['run_duration'] / d['total'] if d['total'] else None
+             for ph in ('total', 't_run', 't_set', 't_get', 'data_movement')}
+        d['t_run_share'] = d['t_run'] / d['total'] if d['total'] else None
         return d
     point, reps = bootstrap(idx, [k_a, k_b], stat, n)
     cis = {f: ci_of(reps, f) for f in point}
-    total_ci, share_ci = cis['total'], cis['device_share']
+    total_ci, share_ci = cis['total'], cis['t_run_share']
     if not total_ci or total_ci[0] <= 0 <= total_ci[1]:
         where = 'no_resolved_effect'
     elif share_ci and share_ci[0] > LOCALIZE_SPLIT:
-        where = 'device'
+        where = 'run'
     elif share_ci and share_ci[1] < LOCALIZE_SPLIT:
-        where = 'host'
+        where = 'data_movement'
     else:
         where = 'split'
     return {'delta_us': point, 'ci': cis, 'localization': where}
 
 
-def host_device_split(idx, w, n=BOOTSTRAP):
-    """At the reference cell, observed: device share = run_duration / total (driver-reported
-    over host wall) and host share = (sync + data movement) / total; they sum to one. Needs
-    no fit, so it is defined even when compute and memory cannot be separated."""
-    ref = key(w, REF_NPU, REF_DDR)
-    if not pooled(idx, ref):
+def driver_diagnostic(idx, w, n=BOOTSTRAP):
+    """At the reference cell, from the perf-on invocation only (perturbed): the
+    driver-reported run_duration, t_run - run_duration, and the perf-on / perf-off
+    ratio of t_run. A diagnostic; it enters no fit, share or prediction."""
+    on = key(w, perf='on')
+    if not pooled(idx, on):
         return None
-
-    def stat(data):
-        total = cell_value(data[ref], 'total')
-        dev = cell_value(data[ref], 'run_duration') / total
-        return {'device_share': dev, 'host_share': 1 - dev}
-    try:
-        point, reps = bootstrap(idx, [ref], stat, n)
-    except (TypeError, ZeroDivisionError):   # no run_duration, or a zero total, at the reference
-        return None
-    return {**point, 'ci': {f: ci_of(reps, f) for f in point}}
+    pert = compare(idx, on, key(w), 't_run', n)
+    return {'run_duration_us': value(idx, on, 'run_duration', n), 'driver_gap_us': value(idx, on, 'driver_gap', n),
+            't_run_perf_on_us': value(idx, on, 't_run', n), 't_run_on_over_off': pert,
+            'perf_flag_perturbs': bool(pert and pert['ci'] and not (pert['ci'][0] <= 1 <= pert['ci'][1])
+                                       and abs(pert['ratio'] - 1) > PERTURB_MAX),
+            'label': 'perf-on (COLLECT_PERF) invocation: perturbed; run_duration is driver-reported, '
+                     'NOT measured accelerator time'}
 
 
-def dominance(split, field):
+def sensitivities(idx, w, n=BOOTSTRAP):
+    """Ratios of one workload's perf-off phases to the reference under each single
+    manipulation, with CIs. For an anchor this is its purity, reported as an outcome."""
+    ref = key(w)
+    ratio = lambda k, ph: compare(idx, k, ref, ph, n)
+    return {'npu_300_over_950': {ph: ratio(key(w, npu=300), ph) for ph in ('t_run', 'data_movement')},
+            'ddr_low_over_ref': {ph: ratio(key(w, ddr=LOW_DDR), ph) for ph in ('t_run', 'data_movement')},
+            'cpu_1008_over_2208': {ph: ratio(key(w, cpu=CPU_LOW_MHZ), ph)
+                                   for ph in ('t_run', 'data_movement', 'total')},
+            'zerocopy_over_normal': {ph: ratio(key(w, io='zerocopy'), ph) for ph in ('t_run', 'data_movement')}}
+
+
+def synchronization(idx, per_workload, n=BOOTSTRAP):
+    """The fixed per-call cost: the near-empty sync anchor's perf-off t_run at the
+    reference and its clock sensitivity; and every workload's t_run fit intercept a."""
+    return {'sync_anchor_t_run_reference': value(idx, key('sync'), 't_run', n),
+            'sync_anchor_sensitivity': sensitivities(idx, 'sync', n),
+            'intercept_a_by_workload': {
+                w: ({'a_us': e['fits']['t_run']['a'], 'ci': e['fits']['t_run']['ci']['a']}
+                    if e['fits']['t_run'].get('fitted') else None) for w, e in per_workload.items()},
+            'label': 'synchronization = fixed per-call cost: the t_run fit intercept a (scales with neither '
+                     'the NPU nor the DDR clock) and the sync anchor\'s perf-off t_run; t_run - run_duration '
+                     'is a diagnostic only'}
+
+
+def dominance(sh, field):
     """PASS iff the CI of the share lies at or above DOMINANT_SHARE, FAIL iff it lies below,
-    UNRESOLVED if it straddles; NOT TESTABLE without the reference cell."""
-    if not split or not split['ci'][field]:
+    UNRESOLVED if it straddles; NOT TESTABLE without shares."""
+    cis = (sh or {}).get('ci') or {}
+    if not cis.get(field):
         return 'NOT TESTABLE'
-    lo, hi = split['ci'][field]
+    lo, hi = cis[field]
     return 'PASS' if lo >= DOMINANT_SHARE else 'FAIL' if hi < DOMINANT_SHARE else 'UNRESOLVED'
 
 
@@ -504,18 +559,16 @@ def combine(verdicts):
     return 'PASS'
 
 
-def predictions(idx, per_workload, n=BOOTSTRAP):
-    splits = {w: host_device_split(idx, w, n) for w in P1_HOST_DOMINATED + P2_DEVICE_DOMINATED}
-    p1 = {w: dominance(splits[w], 'host_share') for w in P1_HOST_DOMINATED}
-    p2 = {w: dominance(splits[w], 'device_share') for w in P2_DEVICE_DOMINATED}
-    rd = per_workload.get('resnet50', {}).get('fits', {}).get('run_duration', {})
-    c_ci = (rd.get('ci') or {}).get('c') if rd.get('fitted') else None
+def predictions(per_workload):
+    sh = lambda w: per_workload.get(w, {}).get('shares')
+    p1 = {w: dominance(sh(w), 'fixed_and_data_movement_share') for w in P1_FIXED_DOMINATED}
+    p2 = {w: dominance(sh(w), 'clock_scaled_share') for w in P2_CLOCK_DOMINATED}
+    tr = per_workload.get('resnet50', {}).get('fits', {}).get('t_run', {})
+    c_ci = (tr.get('ci') or {}).get('c') if tr.get('fitted') else None
     p3 = 'NOT TESTABLE' if not c_ci else 'PASS' if c_ci[0] > 0 else 'FAIL' if c_ci[1] <= 0 else 'UNRESOLVED'
-    return {'P1_small_models_host_dominated': {'per_workload': p1, 'splits': {w: splits[w] for w in p1},
-                                               'result': combine(p1.values())},
-            'P2_large_models_device_dominated': {'per_workload': p2, 'splits': {w: splits[w] for w in p2},
-                                                 'result': combine(p2.values())},
-            'P3_resnet50_run_duration_has_memory_component': {'c_us': rd.get('c'), 'c_ci': c_ci, 'result': p3}}
+    return {'P1_small_models_fixed_and_data_movement_dominated': {'per_workload': p1, 'result': combine(p1.values())},
+            'P2_large_models_clock_scaled_dominated': {'per_workload': p2, 'result': combine(p2.values())},
+            'P3_resnet50_t_run_has_memory_component': {'c_us': tr.get('c'), 'c_ci': c_ci, 'result': p3}}
 
 
 # --- manipulation checks, per pass ------------------------------------------------------------
@@ -524,103 +577,85 @@ def per_pass_value(idx, k, phase, p):
     return cell_value(idx.get(k, {}).get(p, []), phase)
 
 
-def checks(idx, ddr_levels):
-    out = {}
+def ratio_check(idx, k_num, k_den, phase, threshold, p, ideal):
+    num, den = per_pass_value(idx, k_num, phase, p), per_pass_value(idx, k_den, phase, p)
+    r = num / den
+    return r >= threshold, {'numerator_us': num, 'denominator_us': den, 'ratio': r, 'min_ratio': threshold,
+                            'ideal': ideal}
 
-    def per_pass(name, fn):
-        res = {str(p): guarded(fn, p) for p in PASSES}
-        out[name] = {'per_pass': res, 'result': overall(res)}
 
+def checks(idx):
+    """M1-M4: does each manipulation act? All on perf-off cells, per pass."""
     def m1(p):
-        slow = per_pass_value(idx, key('compute', 300, REF_DDR), 'run_duration', p)
-        fast = per_pass_value(idx, key('compute', REF_NPU, REF_DDR), 'run_duration', p)
-        r = slow / fast
-        return r >= M1_MIN_RATIO, {'run_duration_300_us': slow, 'run_duration_950_us': fast, 'ratio': r,
-                                   'min_ratio': M1_MIN_RATIO, 'ideal': REF_NPU / 300}
+        return ratio_check(idx, key('compute', npu=300), key('compute'), 't_run', M1_MIN_RATIO, p, REF_NPU / 300)
 
     def m2(p):
-        slow = per_pass_value(idx, key('memory', REF_NPU, 1320), 'run_duration', p)
-        fast = per_pass_value(idx, key('memory', REF_NPU, REF_DDR), 'run_duration', p)
-        r = slow / fast
-        return r >= M2_MIN_RATIO, {'run_duration_1320_us': slow, 'run_duration_2736_us': fast, 'ratio': r,
-                                   'min_ratio': M2_MIN_RATIO, 'ideal': REF_DDR / 1320}
+        return ratio_check(idx, key('memory', ddr=LOW_DDR), key('memory'), 't_run', M2_MIN_RATIO, p,
+                           REF_DDR / LOW_DDR)
 
     def m3(p):
-        vals = {f'{npu}/{ddr}': per_pass_value(idx, key('sync', npu, ddr), 'sync', p)
-                for npu in NPU_MHZ for ddr in ddr_levels}
-        if any(v is None for v in vals.values()):
-            raise KeyError('sync anchor cell missing')
-        spread = max(vals.values()) / min(vals.values()) - 1
-        return spread < M3_MAX_SPREAD, {'sync_us_by_cell': vals, 'spread': spread, 'max_spread': M3_MAX_SPREAD}
+        return ratio_check(idx, key('datamove', cpu=CPU_LOW_MHZ), key('datamove'), 'data_movement', M3_MIN_RATIO,
+                           p, REF_CPU / CPU_LOW_MHZ)
 
     def m4(p):
-        zc = per_pass_value(idx, key('datamove', REF_NPU, REF_DDR, io='zerocopy'), 'data_movement', p)
-        nm = per_pass_value(idx, key('datamove', REF_NPU, REF_DDR), 'data_movement', p)
+        zc = per_pass_value(idx, key('datamove', io='zerocopy'), 'data_movement', p)
+        nm = per_pass_value(idx, key('datamove'), 'data_movement', p)
         removed = 1 - zc / nm
         return removed >= M4_MIN_REMOVED, {'normal_us': nm, 'zerocopy_us': zc, 'removed': removed,
                                            'min_removed': M4_MIN_REMOVED}
 
-    for name, fn in (('M1_npu_pin_effective', m1), ('M2_ddr_pin_effective_npu_side', m2),
-                     ('M3_sync_invariant', m3), ('M4_zerocopy_removes_data_movement', m4)):
-        per_pass(name, fn)
+    out = {}
+    for name, fn in (('M1_npu_pin_acts', m1), ('M2_ddr_pin_acts_npu_side', m2), ('M3_cpu_pin_acts_host_side', m3),
+                     ('M4_zerocopy_removes_data_movement', m4)):
+        res = {str(p): guarded(fn, p) for p in PASSES}
+        out[name] = {'per_pass': res, 'result': overall(res)}
     return out
 
 
 # --- the report ---------------------------------------------------------------------------------
 
-def analyze(invocations, ddr_levels=DDR_MHZ, n=BOOTSTRAP):
+def analyze(invocations, n=BOOTSTRAP):
     idx = index(invocations)
-    mchecks = checks(idx, ddr_levels)
-    m1, m2 = mchecks['M1_npu_pin_effective']['result'], mchecks['M2_ddr_pin_effective_npu_side']['result']
-    low_ddr = min(ddr_levels)
+    mchecks = checks(idx)
+    m1, m2 = mchecks['M1_npu_pin_acts']['result'], mchecks['M2_ddr_pin_acts_npu_side']['result']
     per_workload = {}
     for w in WORKLOADS:
-        ref = key(w, REF_NPU, REF_DDR)
-        fits = {ph: workload_fit(idx, w, ph, ddr_levels, n) for ph in PHASES}
-        rd_fit = fits['run_duration']
+        ref = key(w)
+        fits = {ph: workload_fit(idx, w, ph, n) for ph in FIT_PHASES}
+        tr_fit = fits['t_run']
         if m1 != 'PASS':
-            status = 'inseparable: M1 not PASS (NPU pin not shown effective); no compute/memory attribution'
-        elif not rd_fit.get('fitted'):
+            status = 'inseparable: M1 not PASS (NPU pin not shown to act); no compute/memory attribution'
+        elif not tr_fit.get('fitted'):
             status = 'not fitted: grid incomplete'
-        elif rd_fit['interacting']:
-            status = 'interacting limits: additive run_duration model rejected; no shares'
+        elif tr_fit['interacting']:
+            status = 'interacting limits: additive t_run model rejected; no shares'
         else:
             status = 'shares' if m2 == 'PASS' else 'shares: memory component reported but M2 not PASS'
         entry = {'status': status, 'fits': fits,
-                 'reference_cell_us': {ph: cell_value(pooled(idx, ref), ph) for ph in PHASES},
+                 'reference_cell_us': {ph: cell_value(pooled(idx, ref), ph) for ph in FIT_PHASES},
                  'zerocopy': {
-                     'reference': effect_split(idx, ref, key(w, REF_NPU, REF_DDR, io='zerocopy'), n),
-                     'low_ddr': effect_split(idx, key(w, REF_NPU, low_ddr), key(w, REF_NPU, low_ddr, io='zerocopy'), n),
-                     'data_movement_removed_reference': compare(idx, key(w, REF_NPU, REF_DDR, io='zerocopy'), ref,
-                                                                'data_movement', n)},
-                 'cpu_sensitivity_1008_over_2208': {
-                     ph: compare(idx, key(w, REF_NPU, REF_DDR, cpu=CPU_LOW_MHZ), ref, ph, n)
-                     for ph in ('sync', 'data_movement', 't_run', 'total')},
-                 'ddr_sensitivity_low_over_ref': {
-                     ph: compare(idx, key(w, REF_NPU, low_ddr), ref, ph, n) for ph in ('data_movement', 'sync')},
-                 'perf_flag_on_over_off': {
-                     ph: compare(idx, ref, key(w, REF_NPU, REF_DDR, perf='off'), ph, n)
-                     for ph in ('t_run', 'data_movement', 'total')}}
-        pert = entry['perf_flag_on_over_off']['t_run']
-        entry['perf_flag_perturbs'] = bool(pert and pert['ci'] and not (pert['ci'][0] <= 1 <= pert['ci'][1])
-                                           and abs(pert['ratio'] - 1) > PERTURB_MAX)
+                     'reference': effect_split(idx, ref, key(w, io='zerocopy'), n),
+                     'low_ddr': effect_split(idx, key(w, ddr=LOW_DDR), key(w, ddr=LOW_DDR, io='zerocopy'), n)},
+                 'sensitivity': sensitivities(idx, w, n),
+                 'driver_diagnostic': driver_diagnostic(idx, w, n)}
         if status.startswith('shares'):
             try:
-                entry['shares'] = shares(idx, w, ddr_levels, n)
+                entry['shares'] = shares(idx, w, n)
             except ValueError as e:
                 entry['shares'] = None
                 entry['status'] = f'not fitted: {e}'
         per_workload[w] = entry
-    q1 = effect_split(idx, key('resnet50', REF_NPU, 1320), key('resnet50', REF_NPU, REF_DDR), n)
-    q2 = effect_split(idx, key('resnet50', REF_NPU, REF_DDR, variant='q2_corun'),
-                      key('resnet50', REF_NPU, REF_DDR, variant='q2_alone'), n)
+    q1 = effect_split(idx, key('resnet50', ddr=1320), key('resnet50'), n)
+    q2 = effect_split(idx, key('resnet50', variant='q2_corun'), key('resnet50', variant='q2_alone'), n)
     all_valid = all(r['integrity'].get('valid') for r in invocations)
     boots = sorted({r.get('boot_id') for r in invocations if r.get('boot_id')})
     decided = {'PASS', 'FAIL'}
     answered = all_valid and len(boots) == 1 and all(v['result'] in decided for v in mchecks.values())
     return {
         'manipulation_checks': mchecks,
-        'predictions': predictions(idx, per_workload, n),
+        'predictions': predictions(per_workload),
+        'synchronization': synchronization(idx, per_workload, n),
+        'anchor_purity': {a: per_workload[a]['sensitivity'] for a in ANCHORS},
         'workloads': per_workload,
         'Q1_resnet50_ddr_1320_vs_2736': q1,
         'Q2_resnet50_stream_corun': q2,
@@ -634,10 +669,13 @@ def analyze(invocations, ddr_levels=DDR_MHZ, n=BOOTSTRAP):
             'answered': answered,
             'compute_memory_separable': m1 == 'PASS'},
         'labels': {
-            'run_duration': 'driver-reported (RKNN_QUERY_PERF_RUN), NOT measured accelerator time',
+            'timing': 'every fit, share, check, Q and P uses COLLECT_PERF-off invocations only',
+            'run_duration': 'driver-reported (RKNN_QUERY_PERF_RUN), NOT measured accelerator time; only from the '
+                            'perf-on reference invocations, which the flag perturbs',
             't_set/t_run/t_get': 'host CLOCK_MONOTONIC_RAW wall time of rknn_inputs_set / rknn_run / '
                                  'rknn_outputs_get (normal) or memcpy+mem_sync / rknn_run / mem_sync (zero-copy)',
-            'sync': 't_run - run_duration per call (host wall minus driver-reported)',
+            'sync': 'fixed per-call cost: intercept a of the perf-off t_run fit, and the sync anchor\'s t_run',
+            'driver_gap': 't_run - run_duration on perf-on calls: a diagnostic, not synchronization',
             'data_movement': 't_set + t_get per call',
             'cell value': 'median of the cell\'s run medians (3 runs per invocation, pooled over passes)',
             'CI': f'percentile bootstrap over runs, {n} replicates, seed {BOOT_SEED}',
@@ -666,8 +704,10 @@ def summarize(root):
         seen = {f: sorted({r.get(f'{f}_before') for r in rows} | {r.get(f'{f}_after') for r in rows}, key=str)
                 for f in ('npu_hz', 'ddr_hz', 'cpu_khz')}
         fmt = lambda v: '-' if v is None else f'{v:9.1f}'
-        lines.append(f"{ident:<34} n={len(rows):<4} correct={all(r.get('correct') for r in rows)!s:<5} "
-                     + ' '.join(f'{ph}={fmt(med[ph])}' for ph in ('t_set', 't_run', 't_get', 'run_duration', 'sync'))
+        perf = 'on' if rows and rows[0].get('perf') else 'off'
+        lines.append(f"{ident:<34} n={len(rows):<4} perf={perf:<3} correct={all(r.get('correct') for r in rows)!s:<5} "
+                     + ' '.join(f'{ph}={fmt(med[ph])}' for ph in ('t_set', 't_run', 't_get', 'run_duration',
+                                                                 'driver_gap'))
                      + f" npu={seen['npu_hz']} ddr={seen['ddr_hz']} cpu={seen['cpu_khz']}")
     return lines
 
@@ -677,7 +717,8 @@ def main():
     sub = p.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('schedule')
     s.add_argument('--seed', type=int, required=True)
-    s.add_argument('--ddr-534', action='store_true', help='add DDR 534 MHz to the grid')
+    sub.add_parser('workloads')
+    sub.add_parser('reference')
     wa = sub.add_parser('workload-args')
     wa.add_argument('name', choices=list(WORKLOADS))
     wa.add_argument('--root', default='.')
@@ -686,18 +727,21 @@ def main():
     an = sub.add_parser('analyze')
     an.add_argument('--runs', required=True)
     an.add_argument('--out', required=True)
-    an.add_argument('--ddr-534', action='store_true')
     an.add_argument('--bootstrap', type=int, default=BOOTSTRAP)
     a = p.parse_args()
     if a.cmd == 'schedule':
-        print('\n'.join(schedule(a.seed, ddr_levels(a.ddr_534))))
+        print('\n'.join(schedule(a.seed)))
+    elif a.cmd == 'workloads':
+        print('\n'.join(WORKLOADS))
+    elif a.cmd == 'reference':
+        print(REF_NPU, REF_DDR, REF_CPU)
     elif a.cmd == 'workload-args':
         print(workload_args(a.name, a.root))
     elif a.cmd == 'summarize':
         print('\n'.join(summarize(a.root)))
     else:
         invocations = load_runs(a.runs)
-        report = analyze(invocations, ddr_levels(a.ddr_534), a.bootstrap)
+        report = analyze(invocations, a.bootstrap)
         report['invocations'] = [{k: v for k, v in r.items() if k != 'runs'} for r in invocations]
         Path(a.out).write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps({k: v['result'] for k, v in report['manipulation_checks'].items()}, indent=2))
@@ -705,7 +749,6 @@ def main():
         for w, e in report['workloads'].items():
             print(f'{w:<10} {e["status"]}')
         print(json.dumps(report['question_answered']))
-
 
 
 if __name__ == '__main__':

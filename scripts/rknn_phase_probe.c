@@ -4,7 +4,8 @@
  * Built natively on the board by scripts/build_rknn_phase_probe.sh.
  *
  * Per measured call, on CLOCK_MONOTONIC_RAW (host clock, ns):
- *   normal I/O   t_set = rknn_inputs_set (float32 NCHW in, runtime converts)
+ *   normal I/O   t_set = rknn_inputs_set (float32 in the model's input layout,
+ *                        pass_through 0: the runtime converts the dtype)
  *                t_run = rknn_run wall
  *                t_get = rknn_outputs_get (want_float, preallocated buffer)
  *   zero-copy    t_set = memcpy of the pre-converted native-layout input into the
@@ -14,6 +15,8 @@
  *                t_get = rknn_mem_sync(FROM_DEVICE) on the native-layout output
  * and, outside the timed phases, run_duration from rknn_query(RKNN_QUERY_PERF_RUN)
  * when the context was created with RKNN_FLAG_COLLECT_PERF_MASK (--perf on).
+ * The flag perturbs the run (rknn_run +18-31 % in the #105 board smoke), so the
+ * default is --perf off and timing invocations never collect perf data.
  *
  * run_duration is DRIVER-REPORTED (us). It is never measured accelerator time and
  * is labelled as such in every artifact. The wall phases are host-clock times.
@@ -24,6 +27,18 @@
  * finiteness, |a - r| <= atol + rtol*|r| everywhere, as benchmark.evaluate()).
  * A zero-copy output is converted from its native layout to float32 for the
  * check, untimed.
+ *
+ * Normal-I/O input layout: librknnrt 2.3.2 on the RK3576 does NOT accept a float32
+ * NCHW buffer for a model whose input attribute is NHWC. rknn_inputs_set logs
+ * "Meet unsupported src layout for normalize: NCHW, only support NHWC src layout!"
+ * and "normalize error(-1)" yet returns RKNN_SUCC, and the model runs on a stale
+ * input buffer (issue #104 smoke: every normal-mode output wrong). So the probe
+ * transposes the logical NCHW input to NHWC once, before any call (the producer's
+ * job, as the zero-copy input is pre-converted), and passes fmt = NHWC. This is
+ * what RKNNLite.inference(data_format='nchw') does on the host before it calls the
+ * runtime. A model whose input attribute is not NHWC gets the buffer as stored.
+ * Every output is still checked against the reference: the runtime's return code
+ * alone does not show that the input was consumed.
  *
  * Protocol: --warmup calls before each run (discarded), --iterations measured
  * calls per run, --repeats runs; one process, one context. Rows are buffered
@@ -49,7 +64,7 @@
 
 #include <rknn_api.h>
 
-#define PROBE_SCHEMA "rknn-phase-probe-0.1"
+#define PROBE_SCHEMA "rknn-phase-probe-0.2"
 #define RUN_DURATION_LABEL "driver-reported (rknn_query RKNN_QUERY_PERF_RUN run_duration, us); not measured accelerator time"
 #define MAX_CPUS 64
 
@@ -385,7 +400,7 @@ __attribute__((noreturn)) static void usage(void)
 {
     fprintf(stderr,
             "usage: rknn_phase_probe --model M.rknn --input X.npy --reference R.npy --atol A --rtol R\n"
-            "         [--check tolerance|top1] [--io normal|zerocopy] [--perf on|off] [--warmup 30]\n"
+            "         [--check tolerance|top1] [--io normal|zerocopy] [--perf off|on] [--warmup 30]\n"
             "         [--iterations 200] [--repeats 3] [--core-mask 0|1|0_1|auto]\n"
             "         [--npu-devfreq /sys/class/devfreq/27700000.npu] [--ddr-devfreq /sys/class/devfreq/dmc]\n"
             "         --out samples.jsonl --meta meta.json\n");
@@ -395,7 +410,7 @@ __attribute__((noreturn)) static void usage(void)
 int main(int argc, char **argv)
 {
     const char *model = NULL, *input = NULL, *reference = NULL, *out_path = NULL, *meta_path = NULL;
-    const char *io = "normal", *perf = "on", *core = "0", *check_mode = "tolerance";
+    const char *io = "normal", *perf = "off", *core = "0", *check_mode = "tolerance";
     const char *npu_dev = "/sys/class/devfreq/27700000.npu", *ddr_dev = "/sys/class/devfreq/dmc";
     double atol = -1, rtol = -1;
     long warmup = 30, iterations = 200, repeats = 3;
@@ -486,13 +501,30 @@ int main(int argc, char **argv)
         if ((ret = rknn_set_io_mem(ctx, out_mem, &out_nat)) != RKNN_SUCC) die("rknn_set_io_mem(output) returned %d", ret);
     }
 
+    /* Normal I/O: the float32 input in the model's input layout (see the header comment). */
+    float *normal_in = x.data;
+    rknn_tensor_format normal_fmt = RKNN_TENSOR_NCHW;
+    if (!zerocopy && in_attr.fmt == RKNN_TENSOR_NHWC && Lin.is4d) {
+        rknn_tensor_attr host = in_attr;               /* the same NHWC layout, unpadded float32 */
+        host.type = RKNN_TENSOR_FLOAT32;
+        host.w_stride = 0;
+        host.size = host.size_with_stride = (uint32_t)(x.n * sizeof(float));
+        const char *prob = layout_problem(&host, &Lin);
+        if (prob) die("normal input: %s", prob);
+        if (in_attr.dims[3] != Lin.C) die("normal input: NHWC attribute has C %u, the input has %ld", in_attr.dims[3], Lin.C);
+        normal_in = malloc(x.n * sizeof(float));
+        if (!normal_in) die("out of memory");
+        to_native(&host, &Lin, x.data, normal_in);       /* once, before any call */
+        normal_fmt = RKNN_TENSOR_NHWC;
+    }
+
     sensors_t sens;
     sensors_open(&sens, npu_dev, ddr_dev);
     size_t nrows = (size_t)iterations * (size_t)repeats;
     row_t *rows = calloc(nrows, sizeof(row_t));
     if (!rows || !y) die("out of memory");
-    rknn_input in = {.index = 0, .buf = x.data, .size = (uint32_t)(x.n * sizeof(float)), .pass_through = 0,
-                     .type = RKNN_TENSOR_FLOAT32, .fmt = RKNN_TENSOR_NCHW};
+    rknn_input in = {.index = 0, .buf = normal_in, .size = (uint32_t)(x.n * sizeof(float)), .pass_through = 0,
+                     .type = RKNN_TENSOR_FLOAT32, .fmt = normal_fmt};
     struct timespec res;
     clock_getres(CLOCK_MONOTONIC_RAW, &res);
     time_t utc_start = time(NULL);
@@ -617,7 +649,11 @@ int main(int argc, char **argv)
                "  \"check\": \"%s\",\n  \"atol\": %.9g,\n  \"rtol\": %.9g,\n  \"all_correct\": %s,\n  \"rows\": %zu,\n",
             io, perf_on ? "true" : "false", flags, core, core_ret, warmup, iterations, repeats, check_mode, atol, rtol,
             all_correct ? "true" : "false", nrows);
-    fputs("  \"api_version\": ", m);
+    fputs("  \"normal_input_host_layout\": ", m);
+    if (zerocopy) fputs("null", m);
+    else fprintf(m, "{\"fmt\": \"%s\", \"type\": \"FP32\", \"transposed_from_nchw_before_calls\": %s}",
+                 fmt_name(normal_fmt), normal_fmt == RKNN_TENSOR_NHWC ? "true" : "false");
+    fputs(",\n  \"api_version\": ", m);
     json_str(m, ver.api_version);
     fputs(",\n  \"drv_version\": ", m);
     json_str(m, ver.drv_version);
@@ -655,7 +691,7 @@ int main(int argc, char **argv)
                "  },\n",
             RUN_DURATION_LABEL,
             zerocopy ? "memcpy of native input + rknn_mem_sync(TO_DEVICE), host clock"
-                     : "rknn_inputs_set (float32 NCHW in, runtime layout/dtype conversion), host clock",
+                     : "rknn_inputs_set (float32 in the model input layout, transposed once before the calls; runtime dtype conversion), host clock",
             zerocopy ? "rknn_mem_sync(FROM_DEVICE) on the native output, host clock; native-to-float conversion for the check is untimed"
                      : "rknn_outputs_get (want_float, preallocated), host clock");
     fputs("  \"coverage\": {\n"
