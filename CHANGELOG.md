@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Consolidated ROCK 4D baseline (#107).** One session, one boot, one
+  configuration file: MobileNetV2 fp16 and int8 latency, throughput,
+  whole-device power, energy per inference, top-1 accuracy and software
+  versions (`docs/results-rock4d-baseline.md`,
+  `docs/baseline/rock4d-baseline-summary.json`). fp16: 10.02 ms median call,
+  93.7 inferences/s, 3.705 W, 39.6 mJ per inference whole-device and
+  15.9 ± 0.6 mJ above idle, 53.1 % top-1. int8: 8.98 ms, 105.4 /s, 3.604 W,
+  34.2 mJ and 13.2 ± 0.5 mJ, 52.5 %. Idle 2.212 W. Latency is synchronous
+  call wall time; power is boundary 3.
+- `configs/baseline-rock4d.json`, the executable benchmark configuration, with
+  `scripts/baseline_board.sh`, `scripts/baseline_load.py`,
+  `scripts/baseline_session.sh`, `scripts/baseline_analyze.py`, and
+  `make baseline-session` / `make baseline-analyze`. A load arm timestamps
+  every call on the board, so a power window holds an exact inference count
+  and needs no ssh.
+
 ## [0.12.0] - 2026-11-04
 
 One measurement question closed, one schema frozen, and the streaming
