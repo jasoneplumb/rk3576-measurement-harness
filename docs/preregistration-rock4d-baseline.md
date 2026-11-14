@@ -183,14 +183,20 @@ window directory is never overwritten.
   was undecided. The smoke forced two tooling changes, both merged before
   this file (#108): completeness requires the golden and vendor evidence, and
   the golden log line reports its exit code. Review of #108 then gated every
-  prediction on the validity of its arm's windows.
+  prediction on the validity of its arm's windows, made "resolved"
+  directional (load above idle), and added the analysis environment to the
+  summary.
 - **Smoke idle is 0.7 W below #56's idle.** The peripheral set and the idle
   condition differ (no keeper session, different attached devices). P1's band
   is wide for that reason; the peripheral set is recorded after the session.
 - **Board stability.** The board powered itself off four times on 2026-11-10
   through its PMIC power-key input, and once more without ssh on 2026-11-11.
-  The current boot began 2026-11-14 04:13:58Z with zero power-key events at
-  04:32Z. A boot inside the session makes it invalid (one boot id).
+  The smoke's boot (2026-11-14 04:13:58Z) ended without an orderly shutdown
+  some time after its last journal entry at 04:32:40Z, ten seconds after the
+  smoke's last ssh; the cause is unread. The board came back by itself and
+  the current boot began 06:06:35Z (`uptime -s`), with zero power-key events
+  and an idle load average at 16:48Z, 10 h 41 min later. A boot inside the
+  session makes it invalid (one boot id), and the re-run policy covers it.
 - **Shared board.** Another project uses this board. Preflight refuses while
   its processes run, and each arm records them before and after itself.
 
