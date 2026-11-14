@@ -71,7 +71,7 @@ Order as registered: idle, fp16, int8, then int8, fp16, idle.
 
 The budget is #56's `2·u_offset/T + gap fraction + CRC-bad fraction`:
 0.100–0.122 % per window, dominated by clock alignment (offset uncertainty
-0.134–0.154 s over 300 s). Coverage was 99.975–99.997 %; no packet failed its
+0.145–0.154 s over 300 s, the larger of each window's two probes). Coverage was 99.975–99.997 %; no packet failed its
 CRC in 62 895.
 
 ### Repeatability, and what it does to the uncertainty
