@@ -1,0 +1,1577 @@
+{
+ "schema": "baseline-summary-1.0",
+ "issue": 107,
+ "config": {
+  "path": "configs/baseline-rock4d.json",
+  "sha256": "d9f58f501cb8f77ce0c182ac3b1fab640360ebfdefe2af1dacd04bd3e917016e",
+  "content": {
+   "schema": "baseline-config-1.0",
+   "issue": 107,
+   "description": "Consolidated ROCK 4D baseline: MobileNetV2 fp16 and int8 on the fixed ImageNetV2 subset. One boot, one continuous FNB58 capture, two counterbalanced passes of idle / fp16 load / int8 load windows, then the golden latency protocol and the vendor control. Read by scripts/baseline_board.sh, scripts/baseline_load.py, scripts/baseline_session.sh and scripts/baseline_analyze.py; no session parameter lives anywhere else.",
+   "board": {
+    "ssh": "radxa@192.168.1.210",
+    "dir": "rk3576-harness",
+    "python": ".venv/bin/python",
+    "results": "results_board_baseline",
+    "device_tree_model_contains": "ROCK 4D",
+    "foreign_process_pattern": "cg_|cg-ground|cg-run"
+   },
+   "runtime": {
+    "librknnrt_path": "/usr/lib/librknnrt.so",
+    "librknnrt_sha256": "d31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8"
+   },
+   "corpus": {
+    "inputs": "artifacts/imagenetv2/eval_inputs.npy",
+    "inputs_sha256": "76d6de64198058d0ac897e4ec0efe4ea69dee11a848f5c1ea038fa574085dbaa",
+    "labels_csv": "artifacts/imagenetv2/eval_images.csv",
+    "labels_csv_sha256": "736f4fe37c0823463104bed2b25614b5316792663ea637c13814e9e566e23ee0",
+    "manifest": "artifacts/imagenetv2/imagenetv2_manifest.json",
+    "manifest_sha256": "a998bfb88dbbcee03229578809af4945f20f8c283f5f7d6bf7eb2ed7502e891e",
+    "host_logits": "artifacts/imagenetv2/host_logits.npy",
+    "host_logits_sha256": "04103223948f1d3dbf3fa5b641055fbce516d22dfa0b0084b863afe19a3d3931",
+    "images": 1000
+   },
+   "arms": {
+    "idle": {
+     "kind": "idle"
+    },
+    "fp16": {
+     "kind": "load",
+     "model": "artifacts/mobilenetv2_rk3576.rknn",
+     "model_sha256": "36af7838c6ded5764f126a6ae3c9a23bbc86bf1f04e457bee8cc4403ff5d72b2"
+    },
+    "i8": {
+     "kind": "load",
+     "model": "artifacts/mobilenetv2_i8_rk3576.rknn",
+     "model_sha256": "a943fa371e2d79dd1a23d37d7599be40bf05ec24f7ab751174135cf2f41f71ac"
+    }
+   },
+   "load": {
+    "cpus": "4-7",
+    "core_mask": "0",
+    "warmup": 30
+   },
+   "window": {
+    "settle_s": 30,
+    "window_s": 300,
+    "tail_s": 10,
+    "gap_s": 30,
+    "arm_wait_timeout_s": 180
+   },
+   "schedule": [
+    "1:idle",
+    "1:fp16",
+    "1:i8",
+    "2:i8",
+    "2:fp16",
+    "2:idle"
+   ],
+   "golden": {
+    "input": "artifacts/mobilenetv2_input.npy",
+    "input_sha256": "a7b697c24a75115a79e14b281da7c4876d863f7fcd5afe94cd73440cd3d19efa",
+    "reference": "artifacts/mobilenetv2_reference.npy",
+    "reference_sha256": "e4b8d66089c0e36526a5c8e449b41f5dc6d19110892d6e160da656313a23943b",
+    "tolerance_basis": "artifacts/mobilenetv2_tolerance_justification.json",
+    "tolerance_basis_sha256": "1595154ce9f5da845eedc27cd5e183c6f1d6cdbdafab5dbe53e4b603d2f0d460",
+    "atol": 0.1,
+    "rtol": 0.0,
+    "warmup": 30,
+    "iterations": 200,
+    "repeats": 3,
+    "invocations": [
+     "",
+     "_repeat"
+    ]
+   },
+   "vendor": {
+    "binary": "artifacts/rknn_benchmark",
+    "provenance": "artifacts/rknn_benchmark.provenance.json",
+    "loops": 200,
+    "core_mask_arg": 1,
+    "ld_library_path": "/usr/lib"
+   },
+   "validity": {
+    "_note": "Sampling validity (gap 0.5 s, coverage >= 99 %, CRC-bad <= 0.1 %, offset uncertainty and spread <= 0.5 s, >= 99 % of samples >= 4.75 V) is #56's registered rule set, taken from scripts/fnb58_energy_analyze.py and not restated here.",
+    "min_offset_probes": 2,
+    "max_clock_anchor_disagreement_s": 0.005,
+    "window_length_slack_s": 2.0
+   },
+   "predictions": {
+    "p1_idle_power_w": [
+     2.0,
+     4.0
+    ],
+    "p3_min_fp16_host_agreement": 0.99,
+    "p4_max_accuracy_delta": 0.02
+   }
+  }
+ },
+ "analyzer": {
+  "utc": "2026-11-14T17:47:12.035905+00:00",
+  "script_sha256": "05def030902f6e90c0abaf695aea5834c85897b319f013c0870efadcd031e0df",
+  "energy_rules_sha256": "290c1dc22ceebfb6bab24b494accde09a0326e847c52b7f2b0c52cb31850c18a",
+  "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+  "git_dirty": false,
+  "container_image": "rkbase:latest",
+  "container_image_id": "sha256:4905c58643177afb71cff5d7669c3f8872e6821e2481e6342694e613c3874a48",
+  "python": "3.10.12",
+  "numpy_version": "1.26.4",
+  "resolved_packages": [
+   "coloredlogs==15.0.1",
+   "flatbuffers==25.12.19",
+   "humanfriendly==10.0",
+   "mpmath==1.3.0",
+   "numpy==1.26.4",
+   "onnx==1.16.2",
+   "onnxruntime==1.19.2",
+   "opentelemetry-proto==1.27.0",
+   "packaging==26.3",
+   "pip==22.0.2",
+   "pip==26.3",
+   "protobuf==4.25.4",
+   "setuptools==59.6.0",
+   "sympy==1.14.0",
+   "wheel==0.37.1"
+  ]
+ },
+ "corpus_sha256": {
+  "labels_csv": "736f4fe37c0823463104bed2b25614b5316792663ea637c13814e9e566e23ee0",
+  "host_logits": "04103223948f1d3dbf3fa5b641055fbce516d22dfa0b0084b863afe19a3d3931"
+ },
+ "capture": {
+  "start": {
+   "type": "meta",
+   "event": "start",
+   "utc": "2026-11-14T17:04:43Z",
+   "host_ns": 1794675883342238000,
+   "vid": 11836,
+   "pid": 21848,
+   "manufacturer": "FNIRSI",
+   "product": "FNB-58",
+   "serial": "0ACE09F574F1",
+   "drained_packets": 0,
+   "nominal_sample_hz": 100,
+   "poll_interval_s": 1.0,
+   "duration_s": 0.0,
+   "timestamping": "packet_ns is host time.time_ns() at packet read; the 4 samples per packet share it"
+  },
+  "stop": {
+   "type": "meta",
+   "event": "stop",
+   "utc": "2026-11-14T17:46:39Z",
+   "host_ns": 1794678399343477000,
+   "packets": 62895,
+   "samples": 251580,
+   "crc_bad_packets": 0,
+   "elapsed_s": 2515.987
+  }
+ },
+ "session": {
+  "one_boot": true,
+  "boot_ids": [
+   "fcb15880-ffcf-48cf-aa97-024ab66c7978"
+  ],
+  "one_commit": true,
+  "git_commits": [
+   "4f97ec29e36c7f52a5759263b1af01045e2e0297"
+  ],
+  "all_windows_valid": true
+ },
+ "arms": {
+  "idle": {
+   "windows": [
+    "p1_idle",
+    "p2_idle"
+   ],
+   "valid_windows": 2,
+   "all_windows_valid": true,
+   "mean_power_w": 2.2120380761311154,
+   "mean_power_w_by_pass": {
+    "1": 2.184092263938665,
+    "2": 2.239983888323566
+   },
+   "u_w_by_pass": {
+    "1": 0.0024057412271938955,
+    "2": 0.0024619812248757407
+   }
+  },
+  "fp16": {
+   "windows": [
+    "p1_fp16",
+    "p2_fp16"
+   ],
+   "valid_windows": 2,
+   "all_windows_valid": true,
+   "mean_power_w": 3.705131633689197,
+   "mean_power_w_by_pass": {
+    "1": 3.694046047444489,
+    "2": 3.7162172199339047
+   },
+   "u_w_by_pass": {
+    "1": 0.004488725223769639,
+    "2": 0.003728207350026192
+   },
+   "inferences": 56227,
+   "throughput_ips": 93.71336926236289,
+   "throughput_ips_by_pass": {
+    "1": 91.74037588937114,
+    "2": 95.68636263535464
+   },
+   "inference_latency_pooled": {
+    "n": 56227,
+    "median_us": 10016.823,
+    "p90_us": 11409.1274,
+    "p95_us": 11881.476999999999,
+    "p99_us": 13801.014719999994,
+    "min_us": 9129.95,
+    "max_us": 128788.051,
+    "mean_us": 10455.85559684845
+   },
+   "inference_median_us_by_pass": {
+    "1": 10842.9925,
+    "2": 9764.101
+   },
+   "energy_per_inference_j": 0.03955189312598304,
+   "energy_per_inference_j_by_pass": {
+    "1": 0.040266305992675513,
+    "2": 0.03883748025929057
+   },
+   "above_idle_w": 1.4930935575580815,
+   "above_idle_resolved_every_pass": true,
+   "energy_per_inference_above_idle_j": 0.015943411272002713,
+   "u_energy_per_inference_above_idle_j": 0.0006092369236888697
+  },
+  "i8": {
+   "windows": [
+    "p1_i8",
+    "p2_i8"
+   ],
+   "valid_windows": 2,
+   "all_windows_valid": true,
+   "mean_power_w": 3.604233716237543,
+   "mean_power_w_by_pass": {
+    "1": 3.607166864098262,
+    "2": 3.6013005683768236
+   },
+   "u_w_by_pass": {
+    "1": 0.004409741156551424,
+    "2": 0.003692671192815964
+   },
+   "inferences": 63257,
+   "throughput_ips": 105.42981223304766,
+   "throughput_ips_by_pass": {
+    "1": 105.97056858826488,
+    "2": 104.88905587783043
+   },
+   "inference_latency_pooled": {
+    "n": 63257,
+    "median_us": 8977.471,
+    "p90_us": 10102.2436,
+    "p95_us": 10460.6302,
+    "p99_us": 12369.48768,
+    "min_us": 8037.69,
+    "max_us": 60210.405,
+    "mean_us": 9257.204488341193
+   },
+   "inference_median_us_by_pass": {
+    "1": 9026.408,
+    "2": 8942.757000000001
+   },
+   "energy_per_inference_j": 0.03418685299132641,
+   "energy_per_inference_j_by_pass": {
+    "1": 0.03403932725994374,
+    "2": 0.03433437872270907
+   },
+   "above_idle_w": 1.3921956401064275,
+   "above_idle_resolved_every_pass": true,
+   "energy_per_inference_above_idle_j": 0.013203797409340454,
+   "u_energy_per_inference_above_idle_j": 0.0005328642146421913
+  }
+ },
+ "accuracy": {
+  "fp16": {
+   "evaluated": true,
+   "calls": 63768,
+   "top1": {
+    "k": 531,
+    "n": 1000,
+    "rate": 0.531,
+    "wilson95": [
+     0.5000102483912816,
+     0.5617524925826141
+    ]
+   },
+   "images_stable_across_calls": 1000,
+   "vs_host_fp32": {
+    "top1_agreement": {
+     "k": 996,
+     "n": 1000,
+     "rate": 0.996,
+     "wilson95": [
+      0.9897604437227377,
+      0.9984434118595916
+     ]
+    },
+    "host_correct_board_wrong": 0,
+    "board_correct_host_wrong": 0,
+    "mcnemar_exact_p": 1.0
+   }
+  },
+  "i8": {
+   "evaluated": true,
+   "calls": 71753,
+   "top1": {
+    "k": 525,
+    "n": 1000,
+    "rate": 0.525,
+    "wilson95": [
+     0.49401247046123636,
+     0.555796191614486
+    ]
+   },
+   "images_stable_across_calls": 1000,
+   "vs_host_fp32": {
+    "top1_agreement": {
+     "k": 854,
+     "n": 1000,
+     "rate": 0.854,
+     "wilson95": [
+      0.8307599284226275,
+      0.8745307265695994
+     ]
+    },
+    "host_correct_board_wrong": 28,
+    "board_correct_host_wrong": 22,
+    "mcnemar_exact_p": 0.47988766169832786
+   }
+  },
+  "host_fp32": {
+   "top1": {
+    "k": 531,
+    "n": 1000,
+    "rate": 0.531,
+    "wilson95": [
+     0.5000102483912816,
+     0.5617524925826141
+    ]
+   }
+  },
+  "fp16_vs_i8": {
+   "fp16_only_correct": 28,
+   "i8_only_correct": 22,
+   "mcnemar_exact_p": 0.47988766169832786
+  }
+ },
+ "power_repeatability": {
+  "u_repeat_w": 0.05589162438490103,
+  "pass_difference_w_by_arm": {
+   "fp16": 0.022171172489415802,
+   "i8": 0.005866295721438597,
+   "idle": 0.05589162438490103
+  }
+ },
+ "increments": {
+  "p1_fp16": {
+   "delta_w": 1.509953783505824,
+   "budget_w": 0.006894466450963534,
+   "u_repeat_w": 0.05589162438490103,
+   "floor_w": 0.05589162438490103,
+   "resolved": true,
+   "energy_per_inference_above_idle_j": 0.016458988410148475,
+   "u_energy_per_inference_above_idle_j": 0.0006092369236888697
+  },
+  "p1_i8": {
+   "delta_w": 1.4230746001595973,
+   "budget_w": 0.00681548238374532,
+   "u_repeat_w": 0.05589162438490103,
+   "floor_w": 0.05589162438490103,
+   "resolved": true,
+   "energy_per_inference_above_idle_j": 0.01342896069274453,
+   "u_energy_per_inference_above_idle_j": 0.000527425917681548
+  },
+  "p2_i8": {
+   "delta_w": 1.3613166800532577,
+   "budget_w": 0.006154652417691704,
+   "u_repeat_w": 0.05589162438490103,
+   "floor_w": 0.05589162438490103,
+   "resolved": true,
+   "energy_per_inference_above_idle_j": 0.012978634125936379,
+   "u_energy_per_inference_above_idle_j": 0.0005328642146421913
+  },
+  "p2_fp16": {
+   "delta_w": 1.4762333316103389,
+   "budget_w": 0.006190188574901933,
+   "u_repeat_w": 0.05589162438490103,
+   "floor_w": 0.05589162438490103,
+   "resolved": true,
+   "energy_per_inference_above_idle_j": 0.015427834133856953,
+   "u_energy_per_inference_above_idle_j": 0.0005841127496704523
+  }
+ },
+ "windows": [
+  {
+   "tag": "p1_idle",
+   "pass": "1",
+   "arm": "idle",
+   "kind": "idle",
+   "offset": {
+    "offset_s": 0.573844864,
+    "uncertainty_s": 0.1451365,
+    "spread_s": 0.03637017599999992,
+    "n": 2
+   },
+   "host_t0_ns": 1794675942259173054,
+   "host_t1_ns": 1794676242259173054,
+   "window_s": 300.0,
+   "coverage": 0.9998660933333319,
+   "crc_bad_fraction": 0.0,
+   "mean_power_w": 2.184092263938665,
+   "rel_uncertainty": 0.0011014833333347933,
+   "u_w": 0.0024057412271938955,
+   "energy_j": 655.2276791815995,
+   "v_min": 5.1631,
+   "v_ge_frac": 1.0,
+   "samples": 30004,
+   "boot_id": "fcb15880-ffcf-48cf-aa97-024ab66c7978",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "thermal_mc_pre": {
+    "thermal_zone0": 44384,
+    "thermal_zone1": 45307,
+    "thermal_zone2": 46230,
+    "thermal_zone3": 43461,
+    "thermal_zone4": 43461,
+    "thermal_zone5": 44384
+   },
+   "thermal_mc_post": {
+    "thermal_zone0": 40692,
+    "thermal_zone1": 40692,
+    "thermal_zone2": 41615,
+    "thermal_zone3": 40692,
+    "thermal_zone4": 40692,
+    "thermal_zone5": 40692
+   },
+   "cpufreq_pre": {
+    "policy0": {
+     "cur_khz": "2016000",
+     "governor": "ondemand",
+     "cpus": "0 1 2 3"
+    },
+    "policy4": {
+     "cur_khz": "2208000",
+     "governor": "ondemand",
+     "cpus": "4 5 6 7"
+    }
+   },
+   "devfreq_hz_pre": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "534000000"
+   },
+   "devfreq_hz_post": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "534000000"
+   },
+   "loadavg_pre": [
+    0.51123046875,
+    0.1376953125,
+    0.0458984375
+   ],
+   "integrity": {
+    "arm_complete": true,
+    "window_selected": true,
+    "window_length_ok": true,
+    "clock_anchor_ok": true,
+    "git_clean": true,
+    "config_matches": true,
+    "no_foreign_processes": true,
+    "artifacts_match": true,
+    "stop_record_present": true,
+    "coverage_ok": true,
+    "crc_ok": true,
+    "offset_unc_ok": true,
+    "offset_spread_ok": true,
+    "offset_both_probes_ok": true,
+    "rail_ok": true,
+    "valid": true
+   }
+  },
+  {
+   "tag": "p1_fp16",
+   "pass": "1",
+   "arm": "fp16",
+   "kind": "load",
+   "offset": {
+    "offset_s": 0.599355904,
+    "uncertainty_s": 0.153496,
+    "spread_s": 0.004421632000000009,
+    "n": 2
+   },
+   "host_t0_ns": 1794676347311934882,
+   "host_t1_ns": 1794676647310705687,
+   "window_s": 299.998770805,
+   "coverage": 0.9998081865307461,
+   "crc_bad_fraction": 0.0,
+   "mean_power_w": 3.694046047444489,
+   "rel_uncertainty": 0.001215124328749205,
+   "u_w": 0.004488725223769639,
+   "energy_j": 1108.2092735304154,
+   "v_min": 5.15185,
+   "v_ge_frac": 1.0,
+   "samples": 30000,
+   "boot_id": "fcb15880-ffcf-48cf-aa97-024ab66c7978",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "thermal_mc_pre": {
+    "thermal_zone0": 45307,
+    "thermal_zone1": 46230,
+    "thermal_zone2": 46230,
+    "thermal_zone3": 44384,
+    "thermal_zone4": 45307,
+    "thermal_zone5": 45307
+   },
+   "thermal_mc_post": {
+    "thermal_zone0": 57307,
+    "thermal_zone1": 58230,
+    "thermal_zone2": 58230,
+    "thermal_zone3": 56384,
+    "thermal_zone4": 55461,
+    "thermal_zone5": 57307
+   },
+   "cpufreq_pre": {
+    "policy0": {
+     "cur_khz": "2016000",
+     "governor": "ondemand",
+     "cpus": "0 1 2 3"
+    },
+    "policy4": {
+     "cur_khz": "2208000",
+     "governor": "ondemand",
+     "cpus": "4 5 6 7"
+    }
+   },
+   "devfreq_hz_pre": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "2736000000"
+   },
+   "devfreq_hz_post": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "534000000"
+   },
+   "loadavg_pre": [
+    0.20361328125,
+    0.08203125,
+    0.02978515625
+   ],
+   "inferences": 27522,
+   "calls_in_arm": 31215,
+   "throughput_ips": 91.74037588937114,
+   "latency": {
+    "preprocess_us": {
+     "n": 27522,
+     "median_us": 151.81,
+     "p90_us": 158.6219,
+     "p95_us": 162.91815000000003,
+     "p99_us": 184.13622,
+     "min_us": 141.064,
+     "max_us": 219.049,
+     "mean_us": 152.89035633311647
+    },
+    "inference_us": {
+     "n": 27522,
+     "median_us": 10842.9925,
+     "p90_us": 11491.526,
+     "p95_us": 12113.21805,
+     "p99_us": 13714.412240000012,
+     "min_us": 9332.4,
+     "max_us": 56589.498,
+     "mean_us": 10685.990678620698
+    },
+    "postprocess_us": {
+     "n": 27522,
+     "median_us": 39.976,
+     "p90_us": 41.588,
+     "p95_us": 42.159,
+     "p99_us": 44.952660000000044,
+     "min_us": 37.512,
+     "max_us": 85.952,
+     "mean_us": 40.33955733594916
+    },
+    "total_us": {
+     "n": 27522,
+     "median_us": 11036.549500000001,
+     "p90_us": 11684.7738,
+     "p95_us": 12305.09065,
+     "p99_us": 13902.80544000001,
+     "min_us": 9522.702,
+     "max_us": 56779.493,
+     "mean_us": 10879.220592289903
+    }
+   },
+   "energy_per_inference_j": 0.040266305992675513,
+   "u_energy_per_inference_j": 4.8928568040559926e-05,
+   "cpus_allowed": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "memory_footprint": {
+    "peak_rss_kib": 1275784,
+    "ru_maxrss_kib": 1275784,
+    "source": "/proc/self/status VmHWM; getrusage(RUSAGE_SELF).ru_maxrss as a cross-check",
+    "model_bytes": {
+     "artifacts/mobilenetv2_rk3576.rknn": 7640625
+    },
+    "covers": "peak resident set of this process since start (interpreter, NumPy, runtime, model load)",
+    "not_covered": "NPU / DMA-heap / CMA buffers allocated by the driver outside the process RSS"
+   },
+   "integrity": {
+    "arm_complete": true,
+    "window_selected": true,
+    "window_length_ok": true,
+    "clock_anchor_ok": true,
+    "git_clean": true,
+    "config_matches": true,
+    "no_foreign_processes": true,
+    "artifacts_match": true,
+    "stop_record_present": true,
+    "coverage_ok": true,
+    "crc_ok": true,
+    "offset_unc_ok": true,
+    "offset_spread_ok": true,
+    "offset_both_probes_ok": true,
+    "rail_ok": true,
+    "inferences_counted": true,
+    "valid": true
+   }
+  },
+  {
+   "tag": "p1_i8",
+   "pass": "1",
+   "arm": "i8",
+   "kind": "load",
+   "offset": {
+    "offset_s": 0.6074119680000001,
+    "uncertainty_s": 0.1454365,
+    "spread_s": 0.01873305599999997,
+    "n": 2
+   },
+   "host_t0_ns": 1794676749241466372,
+   "host_t1_ns": 1794677049239856713,
+   "window_s": 299.998390341,
+   "coverage": 0.9997470875063225,
+   "crc_bad_fraction": 0.0,
+   "mean_power_w": 3.607166864098262,
+   "rel_uncertainty": 0.0012224943626648094,
+   "u_w": 0.004409741156551424,
+   "energy_j": 1082.1442529208714,
+   "v_min": 5.1456,
+   "v_ge_frac": 1.0,
+   "samples": 30000,
+   "boot_id": "fcb15880-ffcf-48cf-aa97-024ab66c7978",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "thermal_mc_pre": {
+    "thermal_zone0": 50846,
+    "thermal_zone1": 51769,
+    "thermal_zone2": 53615,
+    "thermal_zone3": 50846,
+    "thermal_zone4": 50846,
+    "thermal_zone5": 52692
+   },
+   "thermal_mc_post": {
+    "thermal_zone0": 58230,
+    "thermal_zone1": 59153,
+    "thermal_zone2": 60076,
+    "thermal_zone3": 57307,
+    "thermal_zone4": 57307,
+    "thermal_zone5": 58230
+   },
+   "cpufreq_pre": {
+    "policy0": {
+     "cur_khz": "2016000",
+     "governor": "ondemand",
+     "cpus": "0 1 2 3"
+    },
+    "policy4": {
+     "cur_khz": "2208000",
+     "governor": "ondemand",
+     "cpus": "4 5 6 7"
+    }
+   },
+   "devfreq_hz_pre": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "2736000000"
+   },
+   "devfreq_hz_post": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "534000000"
+   },
+   "loadavg_pre": [
+    0.36572265625,
+    0.58642578125,
+    0.3212890625
+   ],
+   "inferences": 31791,
+   "calls_in_arm": 36058,
+   "throughput_ips": 105.97056858826488,
+   "latency": {
+    "preprocess_us": {
+     "n": 31791,
+     "median_us": 167.178,
+     "p90_us": 174.369,
+     "p95_us": 195.7145,
+     "p99_us": 204.68509999999998,
+     "min_us": 158.55,
+     "max_us": 243.452,
+     "mean_us": 169.63577207385762
+    },
+    "inference_us": {
+     "n": 31791,
+     "median_us": 9026.408,
+     "p90_us": 10018.947,
+     "p95_us": 10609.757,
+     "p99_us": 12451.95429999999,
+     "min_us": 8037.69,
+     "max_us": 60210.405,
+     "mean_us": 9208.433912365217
+    },
+    "postprocess_us": {
+     "n": 31791,
+     "median_us": 37.835,
+     "p90_us": 39.222,
+     "p95_us": 39.9165,
+     "p99_us": 57.957499999999996,
+     "min_us": 35.56,
+     "max_us": 82.143,
+     "mean_us": 38.223419175238014
+    },
+    "total_us": {
+     "n": 31791,
+     "median_us": 9231.191,
+     "p90_us": 10226.718,
+     "p95_us": 10817.729,
+     "p99_us": 12663.722899999997,
+     "min_us": 8238.773,
+     "max_us": 60429.052,
+     "mean_us": 9416.293103614245
+    }
+   },
+   "energy_per_inference_j": 0.03403932725994374,
+   "u_energy_per_inference_j": 4.161288568418379e-05,
+   "cpus_allowed": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "memory_footprint": {
+    "peak_rss_kib": 1258944,
+    "ru_maxrss_kib": 1258944,
+    "source": "/proc/self/status VmHWM; getrusage(RUSAGE_SELF).ru_maxrss as a cross-check",
+    "model_bytes": {
+     "artifacts/mobilenetv2_i8_rk3576.rknn": 4384011
+    },
+    "covers": "peak resident set of this process since start (interpreter, NumPy, runtime, model load)",
+    "not_covered": "NPU / DMA-heap / CMA buffers allocated by the driver outside the process RSS"
+   },
+   "integrity": {
+    "arm_complete": true,
+    "window_selected": true,
+    "window_length_ok": true,
+    "clock_anchor_ok": true,
+    "git_clean": true,
+    "config_matches": true,
+    "no_foreign_processes": true,
+    "artifacts_match": true,
+    "stop_record_present": true,
+    "coverage_ok": true,
+    "crc_ok": true,
+    "offset_unc_ok": true,
+    "offset_spread_ok": true,
+    "offset_both_probes_ok": true,
+    "rail_ok": true,
+    "inferences_counted": true,
+    "valid": true
+   }
+  },
+  {
+   "tag": "p2_i8",
+   "pass": "2",
+   "arm": "i8",
+   "kind": "load",
+   "offset": {
+    "offset_s": 0.63055744,
+    "uncertainty_s": 0.147958,
+    "spread_s": 0.010158079999999958,
+    "n": 2
+   },
+   "host_t0_ns": 1794677152576147367,
+   "host_t1_ns": 1794677452569313829,
+   "window_s": 299.993166462,
+   "coverage": 0.9999610375724959,
+   "crc_bad_fraction": 0.0,
+   "mean_power_w": 3.6013005683768236,
+   "rel_uncertainty": 0.0010253715630518234,
+   "u_w": 0.003692671192815964,
+   "energy_j": 1080.3655608887636,
+   "v_min": 5.15685,
+   "v_ge_frac": 1.0,
+   "samples": 30004,
+   "boot_id": "fcb15880-ffcf-48cf-aa97-024ab66c7978",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "thermal_mc_pre": {
+    "thermal_zone0": 52692,
+    "thermal_zone1": 54538,
+    "thermal_zone2": 54538,
+    "thermal_zone3": 52692,
+    "thermal_zone4": 52692,
+    "thermal_zone5": 53615
+   },
+   "thermal_mc_post": {
+    "thermal_zone0": 60076,
+    "thermal_zone1": 61922,
+    "thermal_zone2": 60999,
+    "thermal_zone3": 59153,
+    "thermal_zone4": 59153,
+    "thermal_zone5": 60076
+   },
+   "cpufreq_pre": {
+    "policy0": {
+     "cur_khz": "2016000",
+     "governor": "ondemand",
+     "cpus": "0 1 2 3"
+    },
+    "policy4": {
+     "cur_khz": "2208000",
+     "governor": "ondemand",
+     "cpus": "4 5 6 7"
+    }
+   },
+   "devfreq_hz_pre": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "2736000000"
+   },
+   "devfreq_hz_post": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "534000000"
+   },
+   "loadavg_pre": [
+    0.93603515625,
+    0.91650390625,
+    0.58544921875
+   ],
+   "inferences": 31466,
+   "calls_in_arm": 35695,
+   "throughput_ips": 104.88905587783043,
+   "latency": {
+    "preprocess_us": {
+     "n": 31466,
+     "median_us": 167.329,
+     "p90_us": 173.9745,
+     "p95_us": 193.89749999999998,
+     "p99_us": 204.20574999999997,
+     "min_us": 159.607,
+     "max_us": 248.63,
+     "mean_us": 169.64568950613406
+    },
+    "inference_us": {
+     "n": 31466,
+     "median_us": 8942.757000000001,
+     "p90_us": 10146.8455,
+     "p95_us": 10266.87925,
+     "p99_us": 12286.655999999995,
+     "min_us": 8184.501,
+     "max_us": 52685.296,
+     "mean_us": 9306.478796510508
+    },
+    "postprocess_us": {
+     "n": 31466,
+     "median_us": 37.281,
+     "p90_us": 38.526,
+     "p95_us": 39.12575,
+     "p99_us": 57.83575,
+     "min_us": 34.978,
+     "max_us": 85.466,
+     "mean_us": 37.67364962181416
+    },
+    "total_us": {
+     "n": 31466,
+     "median_us": 9149.168000000001,
+     "p90_us": 10355.3095,
+     "p95_us": 10480.3795,
+     "p99_us": 12494.168749999999,
+     "min_us": 8386.472,
+     "max_us": 52889.997,
+     "mean_us": 9513.798135638566
+    }
+   },
+   "energy_per_inference_j": 0.03433437872270907,
+   "u_energy_per_inference_j": 3.520549557731747e-05,
+   "cpus_allowed": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "memory_footprint": {
+    "peak_rss_kib": 1271772,
+    "ru_maxrss_kib": 1271772,
+    "source": "/proc/self/status VmHWM; getrusage(RUSAGE_SELF).ru_maxrss as a cross-check",
+    "model_bytes": {
+     "artifacts/mobilenetv2_i8_rk3576.rknn": 4384011
+    },
+    "covers": "peak resident set of this process since start (interpreter, NumPy, runtime, model load)",
+    "not_covered": "NPU / DMA-heap / CMA buffers allocated by the driver outside the process RSS"
+   },
+   "integrity": {
+    "arm_complete": true,
+    "window_selected": true,
+    "window_length_ok": true,
+    "clock_anchor_ok": true,
+    "git_clean": true,
+    "config_matches": true,
+    "no_foreign_processes": true,
+    "artifacts_match": true,
+    "stop_record_present": true,
+    "coverage_ok": true,
+    "crc_ok": true,
+    "offset_unc_ok": true,
+    "offset_spread_ok": true,
+    "offset_both_probes_ok": true,
+    "rail_ok": true,
+    "inferences_counted": true,
+    "valid": true
+   }
+  },
+  {
+   "tag": "p2_fp16",
+   "pass": "2",
+   "arm": "fp16",
+   "kind": "load",
+   "offset": {
+    "offset_s": 0.635617024,
+    "uncertainty_s": 0.145946,
+    "spread_s": 0.0010547199999999535,
+    "n": 2
+   },
+   "host_t0_ns": 1794677555760947847,
+   "host_t1_ns": 1794677855751450249,
+   "window_s": 299.990502402,
+   "coverage": 0.9999697777032053,
+   "crc_bad_fraction": 0.0,
+   "mean_power_w": 3.7162172199339047,
+   "rel_uncertainty": 0.00100322643413522,
+   "u_w": 0.003728207350026192,
+   "energy_j": 1114.8298708429359,
+   "v_min": 5.1506,
+   "v_ge_frac": 1.0,
+   "samples": 30004,
+   "boot_id": "fcb15880-ffcf-48cf-aa97-024ab66c7978",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "thermal_mc_pre": {
+    "thermal_zone0": 54538,
+    "thermal_zone1": 55461,
+    "thermal_zone2": 56384,
+    "thermal_zone3": 53615,
+    "thermal_zone4": 54538,
+    "thermal_zone5": 55461
+   },
+   "thermal_mc_post": {
+    "thermal_zone0": 60999,
+    "thermal_zone1": 63769,
+    "thermal_zone2": 62845,
+    "thermal_zone3": 60999,
+    "thermal_zone4": 60076,
+    "thermal_zone5": 61922
+   },
+   "cpufreq_pre": {
+    "policy0": {
+     "cur_khz": "2016000",
+     "governor": "ondemand",
+     "cpus": "0 1 2 3"
+    },
+    "policy4": {
+     "cur_khz": "2208000",
+     "governor": "ondemand",
+     "cpus": "4 5 6 7"
+    }
+   },
+   "devfreq_hz_pre": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "2736000000"
+   },
+   "devfreq_hz_post": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "1968000000"
+   },
+   "loadavg_pre": [
+    0.5869140625,
+    0.8740234375,
+    0.7138671875
+   ],
+   "inferences": 28705,
+   "calls_in_arm": 32553,
+   "throughput_ips": 95.68636263535464,
+   "latency": {
+    "preprocess_us": {
+     "n": 28705,
+     "median_us": 152.254,
+     "p90_us": 159.984,
+     "p95_us": 174.428,
+     "p99_us": 190.52687999999998,
+     "min_us": 121.271,
+     "max_us": 416.854,
+     "mean_us": 154.20831896882135
+    },
+    "inference_us": {
+     "n": 28705,
+     "median_us": 9764.101,
+     "p90_us": 11053.3586,
+     "p95_us": 11257.4766,
+     "p99_us": 13853.462199999998,
+     "min_us": 9129.95,
+     "max_us": 128788.051,
+     "mean_us": 10235.204918550751
+    },
+    "postprocess_us": {
+     "n": 28705,
+     "median_us": 39.89,
+     "p90_us": 41.4496,
+     "p95_us": 42.1428,
+     "p99_us": 57.94003999999998,
+     "min_us": 34.908,
+     "max_us": 90.641,
+     "mean_us": 40.299158404458865
+    },
+    "total_us": {
+     "n": 28705,
+     "median_us": 9960.616,
+     "p90_us": 11248.5806,
+     "p95_us": 11456.7318,
+     "p99_us": 14041.09196,
+     "min_us": 9328.2,
+     "max_us": 129002.507,
+     "mean_us": 10429.712395924073
+    }
+   },
+   "energy_per_inference_j": 0.03883748025929057,
+   "u_energy_per_inference_j": 3.896278683132508e-05,
+   "cpus_allowed": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "memory_footprint": {
+    "peak_rss_kib": 1272976,
+    "ru_maxrss_kib": 1272976,
+    "source": "/proc/self/status VmHWM; getrusage(RUSAGE_SELF).ru_maxrss as a cross-check",
+    "model_bytes": {
+     "artifacts/mobilenetv2_rk3576.rknn": 7640625
+    },
+    "covers": "peak resident set of this process since start (interpreter, NumPy, runtime, model load)",
+    "not_covered": "NPU / DMA-heap / CMA buffers allocated by the driver outside the process RSS"
+   },
+   "integrity": {
+    "arm_complete": true,
+    "window_selected": true,
+    "window_length_ok": true,
+    "clock_anchor_ok": true,
+    "git_clean": true,
+    "config_matches": true,
+    "no_foreign_processes": true,
+    "artifacts_match": true,
+    "stop_record_present": true,
+    "coverage_ok": true,
+    "crc_ok": true,
+    "offset_unc_ok": true,
+    "offset_spread_ok": true,
+    "offset_both_probes_ok": true,
+    "rail_ok": true,
+    "inferences_counted": true,
+    "valid": true
+   }
+  },
+  {
+   "tag": "p2_idle",
+   "pass": "2",
+   "arm": "idle",
+   "kind": "idle",
+   "offset": {
+    "offset_s": 0.235167232,
+    "uncertainty_s": 0.145421,
+    "spread_s": 0.014891007999999983,
+    "n": 2
+   },
+   "host_t0_ns": 1794677957414080500,
+   "host_t1_ns": 1794678257414080500,
+   "window_s": 300.0,
+   "coverage": 0.9998703666666696,
+   "crc_bad_fraction": 0.0,
+   "mean_power_w": 2.239983888323566,
+   "rel_uncertainty": 0.0010991066666637146,
+   "u_w": 0.0024619812248757407,
+   "energy_j": 671.9951664970698,
+   "v_min": 5.1681,
+   "v_ge_frac": 1.0,
+   "samples": 30000,
+   "boot_id": "fcb15880-ffcf-48cf-aa97-024ab66c7978",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "thermal_mc_pre": {
+    "thermal_zone0": 52692,
+    "thermal_zone1": 53615,
+    "thermal_zone2": 55461,
+    "thermal_zone3": 52692,
+    "thermal_zone4": 52692,
+    "thermal_zone5": 53615
+   },
+   "thermal_mc_post": {
+    "thermal_zone0": 44384,
+    "thermal_zone1": 44384,
+    "thermal_zone2": 45307,
+    "thermal_zone3": 43461,
+    "thermal_zone4": 44384,
+    "thermal_zone5": 43461
+   },
+   "cpufreq_pre": {
+    "policy0": {
+     "cur_khz": "2016000",
+     "governor": "ondemand",
+     "cpus": "0 1 2 3"
+    },
+    "policy4": {
+     "cur_khz": "2208000",
+     "governor": "ondemand",
+     "cpus": "4 5 6 7"
+    }
+   },
+   "devfreq_hz_pre": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "534000000"
+   },
+   "devfreq_hz_post": {
+    "27700000.npu": "950000000",
+    "27800000.gpu": "300000000",
+    "27d00000.vop": "702000000",
+    "dmc": "534000000"
+   },
+   "loadavg_pre": [
+    0.55859375,
+    0.87109375,
+    0.7939453125
+   ],
+   "integrity": {
+    "arm_complete": true,
+    "window_selected": true,
+    "window_length_ok": true,
+    "clock_anchor_ok": true,
+    "git_clean": true,
+    "config_matches": true,
+    "no_foreign_processes": true,
+    "artifacts_match": true,
+    "stop_record_present": true,
+    "coverage_ok": true,
+    "crc_ok": true,
+    "offset_unc_ok": true,
+    "offset_spread_ok": true,
+    "offset_both_probes_ok": true,
+    "rail_ok": true,
+    "valid": true
+   }
+  }
+ ],
+ "golden": {
+  "golden_fp16": {
+   "present": true,
+   "all_correct": true,
+   "model_sha256": "36af7838c6ded5764f126a6ae3c9a23bbc86bf1f04e457bee8cc4403ff5d72b2",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "git_dirty": false,
+   "warmup": 30,
+   "iterations": 200,
+   "repeats": 3,
+   "atol": 0.1,
+   "rtol": 0.0,
+   "run_inference_median_us": [
+    10361.0345,
+    10454.7315,
+    10480.521
+   ],
+   "run_inference_p90_us": [
+    11325.6784,
+    11276.385699999999,
+    11377.8043
+   ],
+   "run_inference_p99_us": [
+    13626.420619999994,
+    13768.426489999996,
+    14512.85319
+   ],
+   "peak_rss_kib": 95380
+  },
+  "golden_fp16_repeat": {
+   "present": true,
+   "all_correct": true,
+   "model_sha256": "36af7838c6ded5764f126a6ae3c9a23bbc86bf1f04e457bee8cc4403ff5d72b2",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "git_dirty": false,
+   "warmup": 30,
+   "iterations": 200,
+   "repeats": 3,
+   "atol": 0.1,
+   "rtol": 0.0,
+   "run_inference_median_us": [
+    10115.215,
+    10173.1175,
+    10320.8525
+   ],
+   "run_inference_p90_us": [
+    11412.9646,
+    11461.324799999999,
+    11494.2439
+   ],
+   "run_inference_p99_us": [
+    13030.765459999993,
+    14477.308109999996,
+    14322.23383
+   ],
+   "peak_rss_kib": 95376
+  },
+  "golden_i8": {
+   "present": true,
+   "all_correct": false,
+   "model_sha256": "a943fa371e2d79dd1a23d37d7599be40bf05ec24f7ab751174135cf2f41f71ac",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "git_dirty": false,
+   "warmup": 30,
+   "iterations": 200,
+   "repeats": 3,
+   "atol": 0.1,
+   "rtol": 0.0,
+   "run_inference_median_us": [
+    9356.807499999999,
+    9002.019,
+    9035.4915
+   ],
+   "run_inference_p90_us": [
+    12329.7147,
+    10135.5871,
+    10178.559599999999
+   ],
+   "run_inference_p99_us": [
+    13772.56827,
+    12776.190419999999,
+    12002.209349999994
+   ],
+   "peak_rss_kib": 87444
+  },
+  "golden_i8_repeat": {
+   "present": true,
+   "all_correct": false,
+   "model_sha256": "a943fa371e2d79dd1a23d37d7599be40bf05ec24f7ab751174135cf2f41f71ac",
+   "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+   "git_dirty": false,
+   "warmup": 30,
+   "iterations": 200,
+   "repeats": 3,
+   "atol": 0.1,
+   "rtol": 0.0,
+   "run_inference_median_us": [
+    8936.137999999999,
+    9225.7665,
+    8939.262
+   ],
+   "run_inference_p90_us": [
+    10012.261799999998,
+    10172.2709,
+    10173.2556
+   ],
+   "run_inference_p99_us": [
+    10975.848089999989,
+    13421.22338,
+    11983.884819999994
+   ],
+   "peak_rss_kib": 87452
+  }
+ },
+ "vendor_control": {
+  "fp16": {
+   "present": true,
+   "avg_ms": 4.48,
+   "avg_fps": 223.039,
+   "rknnrt_version": "2.3.2",
+   "rknnrt_build": "429f97ae6b@2025-04-09T09:09:27",
+   "driver_version": "0.9.8"
+  },
+  "i8": {
+   "present": true,
+   "avg_ms": 2.38,
+   "avg_fps": 420.178,
+   "rknnrt_version": "2.3.2",
+   "rknnrt_build": "429f97ae6b@2025-04-09T09:09:27",
+   "driver_version": "0.9.8"
+  }
+ },
+ "versions": {
+  "utc": "2026-11-14T17:46:16.821344+00:00",
+  "git_commit": "4f97ec29e36c7f52a5759263b1af01045e2e0297",
+  "git_dirty": false,
+  "boot_id": "fcb15880-ffcf-48cf-aa97-024ab66c7978",
+  "boot_time": "2026-11-14 06:06:35",
+  "os_release": {
+   "PRETTY_NAME": "Debian GNU/Linux 12 (bookworm)",
+   "NAME": "Debian GNU/Linux",
+   "VERSION_ID": "12",
+   "VERSION": "12 (bookworm)",
+   "VERSION_CODENAME": "bookworm",
+   "ID": "debian",
+   "HOME_URL": "https://www.debian.org/",
+   "SUPPORT_URL": "https://www.debian.org/support",
+   "BUG_REPORT_URL": "https://bugs.debian.org/"
+  },
+  "kernel_release": "6.1.84-13-rk2410-nocsf",
+  "kernel_version": "#13 SMP Mon Dec  8 13:41:43 UTC 2025",
+  "machine": "aarch64",
+  "kernel_cmdline": "root=UUID=8e6238bc-0854-4692-be19-1c78a216171a console=ttyFIQ0,1500000n8 quiet splash loglevel=4 rw earlycon consoleblank=0 console=tty1 coherent_pool=2M irqchip.gicv3_pseudo_nmi=0 cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory swapaccount=1 kasan=off androidboot.fwver=ddr-v1.10-9071d8ccd4,bl31-v1.19,uboot-17.09-62-6-01/13/2026",
+  "host": {
+   "cpu_count": 8,
+   "kernel": "6.1.84-13-rk2410-nocsf",
+   "cpu_model": "0xd03",
+   "mem_total_kb": 6065600,
+   "device_tree_model": "Radxa ROCK 4D SPI"
+  },
+  "python": "3.11.2",
+  "python_packages": [
+   "numpy==1.26.4",
+   "pip==26.2.2",
+   "psutil==7.2.2",
+   "rknn-toolkit-lite2==2.3.2",
+   "ruamel.yaml==0.19.1",
+   "setuptools==66.1.1"
+  ],
+  "librknnrt": {
+   "path": "/usr/lib/librknnrt.so",
+   "sha256": "d31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8",
+   "version_string": "2.3.2 (429f97ae6b@2025-04-09T09:09:27)"
+  },
+  "rknpu_driver_version": "RKNPU driver: v0.9.8",
+  "rknpu_driver_source": "sudo -n cat /sys/kernel/debug/rknpu/version; None when unreadable (the vendor control log also prints it)",
+  "vendor_binary": {
+   "path": "artifacts/rknn_benchmark",
+   "sha256": "abdf4ced3d68f09c30acfa2ed9e2a673a0e6d13a3732de3a22424399c09af2da",
+   "provenance": {
+    "vendor_repo": "https://github.com/airockchip/rknn-toolkit2",
+    "vendor_tag": "v2.3.2",
+    "vendor_commit": "42aa1d426c0a9e0869b6374edba009f7208a1926",
+    "source_modified": false,
+    "source_sha256": "d0d6dabef36bffd4975220394fbc57e1e1895da66411df6645414a669c58589e",
+    "linked_librknnrt_sha256": "d31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8",
+    "build_image": "debian@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61",
+    "build_platform": "linux/arm64",
+    "toolchain": [
+     "g++ (Debian 12.2.0-14+deb12u1) 12.2.0",
+     "cmake=3.25.1-1",
+     "g++=4:12.2.0-3",
+     "libc6=2.36-9+deb12u14",
+     "zlib1g-dev=1:1.2.13.dfsg-1"
+    ],
+    "binary_sha256": "abdf4ced3d68f09c30acfa2ed9e2a673a0e6d13a3732de3a22424399c09af2da"
+   }
+  },
+  "dpkg_selected": [
+   "aic8800-firmware=4.0+git20250410.b99ca8b6-5",
+   "aic8800-usb-dkms=4.0+git20250410.b99ca8b6-5",
+   "alsa-utils=1.2.8-1",
+   "firmware-amd-graphics=20230210-5",
+   "firmware-brcm80211=20230210-5",
+   "firmware-iwlwifi=20230210-5",
+   "firmware-linux-free=20200122-1",
+   "firmware-linux-nonfree=20230210-5",
+   "firmware-linux=20230210-5",
+   "firmware-misc-nonfree=20230210-5",
+   "firmware-realtek=20241210-1",
+   "libc6=2.36-9+deb12u13",
+   "linux-headers-6.1.84-13-rk2410-nocsf=6.1.84-13",
+   "linux-headers-radxa-rk3576=6.1.84-13",
+   "linux-image-6.1.84-13-rk2410-nocsf=6.1.84-13",
+   "linux-image-radxa-rk3576=6.1.84-13",
+   "python3.11=3.11.2-6+deb12u9",
+   "python3=3.11.2-1+b1",
+   "radxa-alsa-config=0.4.6",
+   "radxa-archive-keyring=0.2.0",
+   "radxa-bootutils=0.2.6",
+   "radxa-desktop-branding=0.1.7",
+   "radxa-firmware=0.2.27",
+   "radxa-otgutils=0.3.2",
+   "radxa-overlays-dkms=0.2.11",
+   "radxa-plymouth-theme=0.1.1",
+   "radxa-sddm-theme=0.1.1",
+   "radxa-system-config-aic8800-usb-dkms=0.6.29",
+   "radxa-system-config-bookworm=0.6.29",
+   "radxa-system-config-common=0.6.29",
+   "radxa-system-config-gdm3-disable-sleep=0.6.29",
+   "radxa-system-config-kernel-cmdline-ttyfiq0=0.6.29",
+   "radxa-system-config-rockchip-glamor=0.6.29",
+   "radxa-system-config-rockchip=0.6.29",
+   "radxa-touchscreen-utils=0.3.5",
+   "radxa-udev=0.1.4",
+   "radxa-xorg-wrapper=0.2.0",
+   "rknpu2-rk3588=2.3.0-1",
+   "rockchip-alsa-config=4.0.0-2",
+   "rockchip-chromium-x11-utils=0.2.3",
+   "rockchip-iqfiles-rk3576=0.2.6",
+   "rockchip-pulseaudio-config=0.4.2-linux-6.1-stan-rkr4-4",
+   "rockchip-udev=0.4.2-linux-6.1-stan-rkr4-4",
+   "systemd=252.39-1~deb12u1",
+   "u-boot-menu=4.2.2",
+   "u-boot-radxa-rk3576=2017.09-62-12b7493",
+   "u-boot-rk2410=2017.09-62-6c807ac"
+  ],
+  "dpkg_all_count": 1902,
+  "dpkg_all_sha256": "76c1090bc86a6828535a0be9b0f91275fff579f481d89fba2c83089f1d7f1ab1",
+  "governors": {
+   "policy0": {
+    "cur_khz": "2016000",
+    "governor": "ondemand",
+    "cpus": "0 1 2 3"
+   },
+   "policy4": {
+    "cur_khz": "2208000",
+    "governor": "ondemand",
+    "cpus": "4 5 6 7"
+   }
+  }
+ },
+ "predictions": {
+  "P1_idle_in_band": {
+   "rule": "2.0 W <= idle mean power <= 4.0 W",
+   "value": 2.2120380761311154,
+   "result": "PASS"
+  },
+  "P2_load_resolved": {
+   "rule": "every load window exceeds its same-pass idle window by more than max(u_a + u_b, u_repeat)",
+   "value": {
+    "fp16": 1.4930935575580815,
+    "i8": 1.3921956401064275
+   },
+   "result": "PASS"
+  },
+  "P3_fp16_matches_host": {
+   "rule": "board fp16 top-1 == host fp32 top-1 on >= 99%",
+   "value": 0.996,
+   "result": "PASS"
+  },
+  "P4_fp16_accuracy_tracks_host": {
+   "rule": "|board fp16 accuracy - host fp32 accuracy| <= 0.02",
+   "value": 0.0,
+   "result": "PASS"
+  },
+  "P5_int8_faster": {
+   "rule": "int8 throughput exceeds fp16 throughput in every pass",
+   "value": {
+    "fp16": {
+     "1": 91.74037588937114,
+     "2": 95.68636263535464
+    },
+    "i8": {
+     "1": 105.97056858826488,
+     "2": 104.88905587783043
+    }
+   },
+   "result": "PASS"
+  },
+  "P6_int8_cheaper": {
+   "rule": "int8 whole-device energy per inference is below fp16's",
+   "value": {
+    "fp16": 0.03955189312598304,
+    "i8": 0.03418685299132641
+   },
+   "result": "PASS"
+  },
+  "P7_sampling_health": {
+   "rule": "every window: coverage >= 99%, CRC-bad <= 0.1%, >= 99% of samples >= 4.75 V",
+   "value": {
+    "p1_idle": [
+     0.9998660933333319,
+     0.0,
+     1.0
+    ],
+    "p1_fp16": [
+     0.9998081865307461,
+     0.0,
+     1.0
+    ],
+    "p1_i8": [
+     0.9997470875063225,
+     0.0,
+     1.0
+    ],
+    "p2_i8": [
+     0.9999610375724959,
+     0.0,
+     1.0
+    ],
+    "p2_fp16": [
+     0.9999697777032053,
+     0.0,
+     1.0
+    ],
+    "p2_idle": [
+     0.9998703666666696,
+     0.0,
+     1.0
+    ]
+   },
+   "result": "PASS"
+  },
+  "all_pass": true
+ },
+ "baseline_complete": true,
+ "coverage": {
+  "inference_latency": "observed: synchronous call wall time (copy -> RKNNLite call -> argmax), time.perf_counter_ns; NOT accelerator execution time",
+  "throughput": "observed: inferences counted between two board timestamps / their distance; closed loop, one stream, one process, Python submission path",
+  "power": "observed at boundary 3: whole-device at the board DC input as wired, host-integrated from FNB58 samples",
+  "energy_per_inference_whole_device": "derived: window mean power x window length / counted inferences; includes the idle floor and every peripheral",
+  "energy_per_inference_above_idle": "derived: (load - same-pass idle) x window length / counted inferences; a whole-device difference, NOT NPU energy",
+  "accuracy": "observed: top-1 on the fixed 1000-image ImageNetV2 matched-frequency subset; NOT ImageNet validation accuracy",
+  "software_versions": "observed on the board at session end",
+  "vendor_control": "observed: unmodified rknn_benchmark average call time, no Python in the path",
+  "npu_execution_time": "NOT measured",
+  "inference_only_energy_boundary_1": "NOT measured",
+  "per_rail_energy_boundary_2": "NOT measured (the board has no rail current sensing)",
+  "npu_core_mask_accepted": "NOT measured (requested mask recorded; the runtime does not report it)",
+  "instrument_absolute_calibration": "NOT characterized (manufacturer specification only)",
+  "thermal_steady_state": "NOT established; zone temperatures recorded before and after each arm",
+  "ambient_temperature": "NOT measured",
+  "governors": "uncontrolled, recorded before and after each arm",
+  "batching_multistream_offline": "NOT measured"
+ },
+ "uncertainty_notes": [
+  "Per-window power uncertainty is 2*u_offset/T + gap fraction + CRC-bad fraction (#56).",
+  "A power difference is resolved only beyond max(u_a + u_b, u_repeat) (#60).",
+  "The inference count is exact; the window length is one monotonic clock difference.",
+  "Latency percentiles are descriptive; no confidence interval is claimed for them.",
+  "Accuracy carries a Wilson 95% interval over 1000 images.",
+  "Meter accuracy is the manufacturer specification, not independently characterized."
+ ]
+}

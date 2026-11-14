@@ -159,6 +159,23 @@ If the `pip` package refuses the board's Python ABI, check `python3 --version` a
 
 See https://docs.radxa.com/en/rock4/rock4d/application-dev/npu/npu-test for the official download and executable command. Record stdout, runtime/driver versions, and board image version before trying the custom model. Failure is a driver/firmware/runtime compatibility investigation, **not** benchmark data.
 
+## Consolidated board baseline (issue #107)
+
+One session reports latency, throughput, whole-device power, energy per
+inference, accuracy and software versions for MobileNetV2 fp16 and int8:
+`docs/results-rock4d-baseline.md`, with the machine-readable summary in
+`docs/baseline/rock4d-baseline-summary.json`. The executable configuration is
+`configs/baseline-rock4d.json`; the protocol is fixed in
+`docs/preregistration-rock4d-baseline.md`.
+
+```bash
+make baseline-session   # bench host: board at the same commit, FNB58 capture running
+make baseline-analyze   # pinned container -> results_board_baseline/summary.json
+```
+
+Latency there is synchronous call wall time and power is boundary 3
+(whole-device at the DC input). Neither is an NPU-only figure.
+
 ## Acceptance gates
 
 - **A1**: stable model/input hashes and valid ONNX; 3 host runs and raw samples present.
