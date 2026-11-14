@@ -6,22 +6,59 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-14
+
+The consolidated board baseline, and the method work behind it.
+- **Baseline:** one session on one boot reports MobileNetV2 fp16 and int8
+  latency, throughput, whole-device power, energy per inference, top-1
+  accuracy and software versions under one committed configuration file
+  (#107). All six windows valid; P1–P7 PASS.
+- **Method:** summaries now carry p90/p99 and a percentile basis (schema 1.4,
+  #99) and the process's peak memory footprint (schema 1.5, #100).
+- **Engine:** RKNNLite `async_mode` is shown to be a no-op on this runtime, so
+  the non-blocking capability stays rejected for RKNN (#21).
+- **Registered, not yet run:** the per-call limits experiment (#104) has its
+  tooling and pre-registration; its board session has not run.
+
 ### Added
-- **Consolidated ROCK 4D baseline (#107).** One session, one boot, one
-  configuration file: MobileNetV2 fp16 and int8 latency, throughput,
-  whole-device power, energy per inference, top-1 accuracy and software
-  versions (`docs/results-rock4d-baseline.md`,
-  `docs/baseline/rock4d-baseline-summary.json`). fp16: 10.02 ms median call,
+- **Consolidated ROCK 4D baseline (#107, PRs #108–#110).** Results in
+  `docs/results-rock4d-baseline.md`, machine-readable summary in
+  `docs/baseline/rock4d-baseline-summary.json`, protocol in
+  `docs/preregistration-rock4d-baseline.md`. fp16: 10.02 ms median call,
   93.7 inferences/s, 3.705 W, 39.6 mJ per inference whole-device and
   15.9 ± 0.6 mJ above idle, 53.1 % top-1. int8: 8.98 ms, 105.4 /s, 3.604 W,
-  34.2 mJ and 13.2 ± 0.5 mJ, 52.5 %. Idle 2.212 W. Latency is synchronous
-  call wall time; power is boundary 3.
+  34.2 mJ and 13.2 ± 0.5 mJ, 52.5 %. Idle 2.212 W; `u_repeat` 55.9 mW.
+  Latency is synchronous call wall time; power is boundary 3. The raw
+  evidence is attached to this release as `rock4d-baseline-107.tgz`; its
+  per-file digests are in `docs/baseline/rock4d-baseline-evidence.sha256`.
 - `configs/baseline-rock4d.json`, the executable benchmark configuration, with
   `scripts/baseline_board.sh`, `scripts/baseline_load.py`,
   `scripts/baseline_session.sh`, `scripts/baseline_analyze.py`, and
   `make baseline-session` / `make baseline-analyze`. A load arm timestamps
   every call on the board, so a power window holds an exact inference count
   and needs no ssh.
+- Per-stage **p90 and p99** and a `percentile_basis` block in every benchmark
+  summary, plus `make bench-1024` for MLPerf-SingleStream-sized runs, which
+  are not MLPerf results (schema 1.4, #99, PR #102).
+- **Peak memory footprint** per run: process VmHWM read once after the
+  measured loop, with model size; NPU/DMA/CMA buffers stay NOT measured
+  (schema 1.5, #100, PR #103).
+- **Per-call limits experiment, tooling and registration only** (#104, PRs
+  #105–#106): `rknn_phase_probe`, four anchor models
+  (`make limits-anchors`), `scripts/limits_board.sh`,
+  `scripts/limits_analyze.py`, and `docs/preregistration-limits.md`. The
+  smoke found that librknnrt 2.3.2 returns success on an NCHW float32 buffer
+  for an NHWC model without consuming it, and that `COLLECT_PERF` inflates
+  `rknn_run`; the probe transposes once and times with the flag off.
+- RKNN `async_mode` semantics probe (`scripts/rknn_async_probe.py`, #21, PRs
+  #93–#95) and its result, `docs/results-rknn-async-mode.md`: the flag
+  reaches `rknn_init` but `rknn_run` always blocks.
+- `docs/knowledge-map.md`: what the committed reports establish, what they do
+  not, and a ranked uncertainty-reduction backlog (#96, PR #97).
+
+### Fixed
+- The `async_mode` probe attributes outputs bit-exactly and parses both frame
+  ids (#21, PR #94).
 
 ## [0.12.0] - 2026-11-04
 
@@ -918,7 +955,8 @@ Initial host baseline.
   integration checklist; host baseline results (gates G1–G6 passed).
 - CI workflow (gates G1–G3) and labeled Claude review workflow.
 
-[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/jasoneplumb/rk3576-measurement-harness/compare/v0.9.0...v0.10.0
