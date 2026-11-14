@@ -342,10 +342,13 @@ def mean_or_none(values):
 def arm_summary(cfg, arm_name, windows, increments):
     ws = [w for w in windows if w['arm'] == arm_name]
     valid = [w for w in ws if w['integrity']['valid']]
+    # Every figure below comes from valid windows only: an invalid window is
+    # listed, counted in `windows`, and contributes nothing.
     out = {'windows': [w['tag'] for w in ws], 'valid_windows': len(valid),
+           'all_windows_valid': bool(ws) and len(valid) == len(ws),
            'mean_power_w': mean_or_none([w['mean_power_w'] for w in valid]),
-           'mean_power_w_by_pass': {w['pass']: w['mean_power_w'] for w in ws},
-           'u_w_by_pass': {w['pass']: w['u_w'] for w in ws}}
+           'mean_power_w_by_pass': {w['pass']: w['mean_power_w'] for w in valid},
+           'u_w_by_pass': {w['pass']: w['u_w'] for w in valid}}
     if cfg['arms'][arm_name]['kind'] != 'load':
         return out
     incs = [increments[w['tag']] for w in valid]
@@ -353,12 +356,12 @@ def arm_summary(cfg, arm_name, windows, increments):
     out.update({
         'inferences': sum(w['inferences'] for w in valid),
         'throughput_ips': mean_or_none([w['throughput_ips'] for w in valid]),
-        'throughput_ips_by_pass': {w['pass']: w['throughput_ips'] for w in ws},
+        'throughput_ips_by_pass': {w['pass']: w['throughput_ips'] for w in valid},
         'inference_latency_pooled': summarize_us(pooled) if pooled else None,
-        'inference_median_us_by_pass': {w['pass']: (w['latency'] or {}).get('inference_us', {}).get('median_us')
-                                        for w in ws},
+        'inference_median_us_by_pass': {w['pass']: w['latency']['inference_us']['median_us']
+                                        for w in valid},
         'energy_per_inference_j': mean_or_none([w['energy_per_inference_j'] for w in valid]),
-        'energy_per_inference_j_by_pass': {w['pass']: w['energy_per_inference_j'] for w in ws},
+        'energy_per_inference_j_by_pass': {w['pass']: w['energy_per_inference_j'] for w in valid},
         'above_idle_w': mean_or_none([i['delta_w'] for i in incs]),
         'above_idle_resolved_every_pass': bool(incs) and all(i['resolved'] for i in incs),
         'energy_per_inference_above_idle_j': mean_or_none(
@@ -447,32 +450,36 @@ def predictions(cfg, windows, arms, acc):
     def put(key, rule, value, ok):
         res[key] = {'rule': rule, 'value': value, 'result': 'PASS' if ok else 'FAIL'}
 
+    # A prediction about an arm is decided only when every scheduled window of
+    # that arm is valid; a figure resting on a partial arm is a FAIL.
     idle = arms.get('idle', {}).get('mean_power_w')
+    idle_ok = arms.get('idle', {}).get('all_windows_valid', False)
     lo, hi = pr['p1_idle_power_w']
     put('P1_idle_in_band', f'{lo} W <= idle mean power <= {hi} W', idle,
-        idle is not None and lo <= idle <= hi)
+        idle_ok and idle is not None and lo <= idle <= hi)
     loads = [a for a, s in cfg['arms'].items() if s['kind'] == 'load']
+    loads_ok = idle_ok and all(arms[a]['all_windows_valid'] for a in loads)
     put('P2_load_resolved', 'every load window exceeds its same-pass idle window by more than '
         'max(u_a + u_b, u_repeat)',
         {a: arms[a].get('above_idle_w') for a in loads},
-        all(arms[a]['valid_windows'] == sum(1 for w in windows if w['arm'] == a)
-            and arms[a].get('above_idle_resolved_every_pass') for a in loads))
+        loads_ok and all(arms[a].get('above_idle_resolved_every_pass') for a in loads))
     fp16 = acc.get('fp16', {})
+    fp16_ok = arms.get('fp16', {}).get('all_windows_valid', False)
     agree = fp16.get('vs_host_fp32', {}).get('top1_agreement', {}).get('rate')
     put('P3_fp16_matches_host', f'board fp16 top-1 == host fp32 top-1 on >= {pr["p3_min_fp16_host_agreement"]:.0%}',
-        agree, agree is not None and agree >= pr['p3_min_fp16_host_agreement'])
+        agree, fp16_ok and agree is not None and agree >= pr['p3_min_fp16_host_agreement'])
     rate, host = fp16.get('top1', {}).get('rate'), acc['host_fp32']['top1']['rate']
     delta = None if rate is None else abs(rate - host)
     put('P4_fp16_accuracy_tracks_host', f'|board fp16 accuracy - host fp32 accuracy| <= {pr["p4_max_accuracy_delta"]}',
-        delta, delta is not None and delta <= pr['p4_max_accuracy_delta'])
+        delta, fp16_ok and delta is not None and delta <= pr['p4_max_accuracy_delta'])
     by_pass = {a: arms[a].get('throughput_ips_by_pass', {}) for a in ('fp16', 'i8')}
     faster = [by_pass['i8'].get(p) is not None and by_pass['fp16'].get(p) is not None
               and by_pass['i8'][p] > by_pass['fp16'][p] for p in by_pass['fp16']]
     put('P5_int8_faster', 'int8 throughput exceeds fp16 throughput in every pass', by_pass,
-        bool(faster) and all(faster))
+        loads_ok and bool(faster) and all(faster))
     e = {a: arms[a].get('energy_per_inference_j') for a in ('fp16', 'i8')}
     put('P6_int8_cheaper', 'int8 whole-device energy per inference is below fp16\'s', e,
-        None not in e.values() and e['i8'] < e['fp16'])
+        loads_ok and None not in e.values() and e['i8'] < e['fp16'])
     put('P7_sampling_health', f'every window: coverage >= {fea.MIN_COVERAGE:.0%}, CRC-bad <= '
         f'{fea.MAX_CRC_BAD_FRAC:.1%}, >= {fea.RAIL_MIN_FRAC:.0%} of samples >= {fea.RAIL_MIN_V} V',
         {w['tag']: [w['coverage'], w['crc_bad_fraction'], w['v_ge_frac']] for w in windows},

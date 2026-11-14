@@ -331,6 +331,189 @@ class LoadLoopTest(unittest.TestCase):
             self.assertIsNone(bl.library_version(Path(d, 'absent')))
 
 
+def write_evidence(tmp, dirty=(), skip_vendor=False, idle_w=(3.00, 3.01), predictions=None):
+    """A synthetic two-pass session: evidence tree, capture and configuration.
+
+    fp16 runs at 5.0 W and 10 ms a call, int8 at 4.5 W and 8 ms; idle at
+    `idle_w` per pass. Labels are index % 10; the host fp32 reference and fp16
+    are right on the first 531 images and wrong identically after; int8 is
+    right on the first 525. Tags in `dirty`
+    get a dirty tree, which invalidates their window."""
+    tmp = Path(tmp)
+    cfg = config()
+    cfg['window'].update({'settle_s': 5, 'window_s': 30, 'tail_s': 5})
+    if predictions:
+        cfg['predictions'].update(predictions)
+    labels = [i % 10 for i in range(1000)]
+    (tmp / 'labels.csv').write_text('class\n' + ''.join(f'{c}\n' for c in labels))
+    logits = np.zeros((1000, 10), np.float32)
+    for i, c in enumerate(labels):
+        logits[i, c if i < 531 else (c + 1) % 10] = 1.0
+    np.save(tmp / 'host_logits.npy', logits)
+    cfg['corpus'].update({'labels_csv': str(tmp / 'labels.csv'), 'host_logits': str(tmp / 'host_logits.npy')})
+    cpath = tmp / 'config.json'
+    cpath.write_text(json.dumps(cfg))
+    sha = ba.sha256_file(cpath)
+    right = {'fp16': 531, 'i8': 525}
+    wrong = {'fp16': 1, 'i8': 2}          # fp16 errs exactly as the host does; int8 differently
+    power = {'fp16': 5.0, 'i8': 4.5}
+    period = {'fp16': 10_000_000, 'i8': 8_000_000}
+    evid, board = tmp / 'evid', tmp / 'evid' / 'board'
+    lines = [json.dumps({'type': 'meta', 'event': 'start', 'host_ns': 0})]
+    for k, (p, arm_name) in enumerate(ba.check_schedule(cfg)):
+        shift = k * 50 * NS
+        t = ba.tag(p, arm_name)
+        arm = make_arm(cfg, arm_name, 40, sha, git_dirty=t in dirty)
+        for edge in ('start', 'end'):
+            arm['span'][edge] = {key: v + shift for key, v in arm['span'][edge].items()}
+        (board / t).mkdir(parents=True)
+        (board / t / 'arm.json').write_text(json.dumps(arm))
+        watts = idle_w[int(p) - 1] if arm_name == 'idle' else power[arm_name]
+        if arm_name != 'idle':
+            calls = make_calls(40 * NS // period[arm_name], period[arm_name],
+                               top1=lambda i, a=arm_name: (i % 10 if i < right[a]
+                                                              else (i + wrong[a]) % 10))
+            for c in calls:
+                c['t_end_ns'] += shift
+            (board / t / 'calls.jsonl').write_text(''.join(json.dumps(c) + '\n' for c in calls))
+        (evid / f'{t}_offsets.json').write_text(json.dumps(OFFSETS))
+        for pkt in make_packets(48, watts):
+            lines.append(json.dumps({'type': 'sample', 'packet_ns': pkt['ns'] + shift, 'idx': 0,
+                                     'v': 5.0, 'a': watts / 5.0, 'w': watts, 'crc_ok': True}))
+    lines.append(json.dumps({'type': 'meta', 'event': 'stop', 'host_ns': 1}))
+    (evid / 'capture.jsonl').write_text('\n'.join(lines) + '\n')
+    stage = {'median_us': 1.0, 'p90_us': 2.0, 'p99_us': 3.0}
+    for arm_name in ('fp16', 'i8'):
+        for suffix in cfg['golden']['invocations']:
+            d = board / f'golden_{arm_name}{suffix}'
+            d.mkdir()
+            (d / 'rknn_summary.json').write_text(json.dumps({
+                'all_correct': arm_name == 'fp16', 'model_sha256': cfg['arms'][arm_name]['model_sha256'],
+                'git_commit': 'c' * 40, 'git_dirty': False, 'warmup': 30, 'iterations': 200, 'repeats': 3,
+                'atol': 0.1, 'rtol': 0.0, 'run_inference_median_us': [1.0, 1.0, 1.0],
+                'run_reports': [{'stages': {'inference_us': stage}}] * 3,
+                'memory_footprint': {'peak_rss_kib': 95000}}))
+        if not skip_vendor:
+            (board / f'vendor_{arm_name}.log').write_text(
+                'rknn_api/rknnrt version: 2.3.2 (abc@2025), driver version: 0.9.8\n'
+                'Avg Time 4.00ms, Avg FPS = 250.000\n')
+    (board / 'versions.json').write_text(json.dumps({'kernel_release': 'test'}))
+    return cpath, evid
+
+
+def run_report(tmp, **kw):
+    import argparse
+    import contextlib
+    import io
+    cpath, evid = write_evidence(tmp, **kw)
+    out = Path(tmp) / 'summary.json'
+    with contextlib.redirect_stdout(io.StringIO()):
+        ba.report(argparse.Namespace(config=str(cpath), evid=str(evid),
+                                     log=str(evid / 'capture.jsonl'), out=str(out)))
+    return json.loads(out.read_text())
+
+
+class ReportTest(unittest.TestCase):
+    """The layer that turns window records into the registered verdicts."""
+
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as d:
+            cls.clean = run_report(d)
+
+    def results(self, summary):
+        return {k: v['result'] for k, v in summary['predictions'].items() if k != 'all_pass'}
+
+    def test_clean_session_round_trip(self):
+        s = self.clean
+        self.assertTrue(s['baseline_complete'])
+        self.assertEqual(s['session']['all_windows_valid'], True)
+        self.assertEqual(set(self.results(s).values()), {'PASS'})
+        self.assertTrue(s['predictions']['all_pass'])
+        fp16, i8 = s['arms']['fp16'], s['arms']['i8']
+        self.assertAlmostEqual(fp16['throughput_ips'], 100.0, places=6)
+        self.assertAlmostEqual(i8['throughput_ips'], 125.0, places=6)
+        self.assertAlmostEqual(fp16['energy_per_inference_j'], 5.0 / 100.0, places=6)
+        self.assertAlmostEqual(i8['energy_per_inference_j'], 4.5 / 125.0, places=6)
+        # above idle: each pass against its own idle window, then the mean
+        self.assertAlmostEqual(fp16['energy_per_inference_above_idle_j'], (5.0 - 3.005) / 100.0, places=6)
+        self.assertAlmostEqual(s['power_repeatability']['u_repeat_w'], 0.01, places=6)
+        self.assertEqual(fp16['inferences'], 6000)
+        self.assertAlmostEqual(fp16['inference_latency_pooled']['median_us'], 8000.0)
+        self.assertNotIn('_inference_us', s['windows'][1])
+
+    def test_accuracy_and_pairing(self):
+        acc = self.clean['accuracy']
+        self.assertEqual((acc['host_fp32']['top1']['k'], acc['fp16']['top1']['k'], acc['i8']['top1']['k']),
+                         (531, 531, 525))
+        self.assertEqual(acc['fp16']['vs_host_fp32']['top1_agreement']['k'], 1000)
+        self.assertEqual(acc['fp16']['images_stable_across_calls'], 1000)
+        self.assertEqual((acc['fp16_vs_i8']['fp16_only_correct'], acc['fp16_vs_i8']['i8_only_correct']), (6, 0))
+
+    def test_golden_and_vendor_blocks(self):
+        s = self.clean
+        self.assertEqual(sorted(s['golden']), ['golden_fp16', 'golden_fp16_repeat', 'golden_i8', 'golden_i8_repeat'])
+        self.assertTrue(s['golden']['golden_fp16']['all_correct'])
+        self.assertFalse(s['golden']['golden_i8']['all_correct'])
+        self.assertEqual(s['golden']['golden_fp16']['run_inference_p99_us'], [3.0, 3.0, 3.0])
+        self.assertEqual(s['vendor_control']['i8']['avg_ms'], 4.0)
+
+    def test_coverage_map_marks_the_unmeasured(self):
+        cov = self.clean['coverage']
+        for key in ('npu_execution_time', 'inference_only_energy_boundary_1', 'per_rail_energy_boundary_2'):
+            self.assertTrue(cov[key].startswith('NOT measured'), key)
+
+    def test_invalid_load_window_cannot_pass_a_prediction(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = run_report(d, dirty=('p2_i8',))
+        self.assertFalse(s['baseline_complete'])
+        r = self.results(s)
+        for key in ('P2_load_resolved', 'P5_int8_faster', 'P6_int8_cheaper'):
+            self.assertEqual(r[key], 'FAIL', key)
+        # fp16 and idle are untouched, so the predictions about them still hold
+        for key in ('P1_idle_in_band', 'P3_fp16_matches_host', 'P4_fp16_accuracy_tracks_host'):
+            self.assertEqual(r[key], 'PASS', key)
+        i8 = s['arms']['i8']
+        self.assertEqual((i8['valid_windows'], i8['all_windows_valid']), (1, False))
+        self.assertEqual(sorted(i8['throughput_ips_by_pass']), ['1'])
+
+    def test_invalid_idle_window_fails_everything_that_needs_idle(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.results(run_report(d, dirty=('p1_idle',)))
+        for key in ('P1_idle_in_band', 'P2_load_resolved', 'P5_int8_faster', 'P6_int8_cheaper'):
+            self.assertEqual(r[key], 'FAIL', key)
+
+    def test_invalid_fp16_window_fails_the_accuracy_predictions(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.results(run_report(d, dirty=('p1_fp16',)))
+        self.assertEqual((r['P3_fp16_matches_host'], r['P4_fp16_accuracy_tracks_host']), ('FAIL', 'FAIL'))
+
+    def test_p1_band_edges(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.results(run_report(d, predictions={'p1_idle_power_w': [3.1, 4.0]}))
+        self.assertEqual(r['P1_idle_in_band'], 'FAIL')
+
+    def test_p2_fails_when_the_floor_exceeds_the_increment(self):
+        # idle passes 2 W apart: u_repeat (2 W) exceeds both load increments
+        with tempfile.TemporaryDirectory() as d:
+            s = run_report(d, idle_w=(2.0, 4.0))
+        self.assertEqual(self.results(s)['P2_load_resolved'], 'FAIL')
+        self.assertAlmostEqual(s['power_repeatability']['u_repeat_w'], 2.0, places=6)
+
+    def test_p3_and_p4_thresholds(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.results(run_report(d, predictions={'p3_min_fp16_host_agreement': 1.0,
+                                                        'p4_max_accuracy_delta': 0.0}))
+        # fp16 equals the host on every image here, so both hold at the limit
+        self.assertEqual((r['P3_fp16_matches_host'], r['P4_fp16_accuracy_tracks_host']), ('PASS', 'PASS'))
+
+    def test_missing_vendor_evidence_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = run_report(d, skip_vendor=True)
+        self.assertFalse(s['baseline_complete'])
+        self.assertFalse(s['vendor_control']['fp16']['present'])
+
+
 FAKE_SSH = """#!/bin/sh
 # Stands in for the board: answers the clock probe, logs every other command.
 for a in "$@"; do last=$a; done
