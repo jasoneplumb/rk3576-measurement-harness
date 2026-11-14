@@ -99,8 +99,9 @@ case "${1:-}" in
           --warmup "$(cfg golden.warmup)" --iterations "$(cfg golden.iterations)" \
           --repeats "$(cfg golden.repeats)" --core-mask "$(cfg load.core_mask)" \
           --cpus "$(cfg load.cpus)" --out "$d" > "$d.log" 2>&1
-        log "GOLDEN $arm$suffix exit $?"
-        echo "GOLDEN_DONE $arm$suffix: $(tail -n 1 "$d.log")"
+        rc=$?
+        log "GOLDEN $arm$suffix exit $rc"
+        echo "GOLDEN_DONE $arm$suffix exit $rc (non-zero = output validation failed; see $d.log)"
       done
     done
     ;;

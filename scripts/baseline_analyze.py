@@ -551,6 +551,7 @@ def report(a):
                'git_commits': sorted(c or 'missing' for c in commits),
                'all_windows_valid': all(w['integrity']['valid'] for w in windows)}
     preds = predictions(cfg, windows, arms, acc)
+    golden, vendor = golden_block(cfg, board), vendor_block(cfg, board)
     out = {'schema': SUMMARY_SCHEMA, 'issue': cfg['issue'],
            'config': {'path': a.config, 'sha256': config_sha, 'content': cfg},
            'analyzer': {'script_sha256': sha256_file(__file__),
@@ -561,11 +562,13 @@ def report(a):
            'session': session, 'arms': arms, 'accuracy': acc,
            'power_repeatability': {'u_repeat_w': u_repeat, 'pass_difference_w_by_arm': pass_diffs},
            'increments': increments, 'windows': windows,
-           'golden': golden_block(cfg, board), 'vendor_control': vendor_block(cfg, board),
+           'golden': golden, 'vendor_control': vendor,
            'versions': json.loads(vpath.read_text()) if vpath.exists() else None,
            'predictions': preds,
            'baseline_complete': bool(session['all_windows_valid'] and session['one_boot']
-                                     and session['one_commit'] and vpath.exists()),
+                                     and session['one_commit'] and vpath.exists()
+                                     and all(g['present'] for g in golden.values())
+                                     and all(v['present'] for v in vendor.values())),
            'coverage': COVERAGE,
            'uncertainty_notes': [
                'Per-window power uncertainty is 2*u_offset/T + gap fraction + CRC-bad fraction (#56).',
