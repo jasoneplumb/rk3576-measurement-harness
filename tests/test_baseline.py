@@ -268,6 +268,12 @@ class FloorTest(unittest.TestCase):
         self.assertAlmostEqual(by_floor['energy_per_inference_above_idle_j'], 0.03 * 30 / 3000)
         self.assertAlmostEqual(by_floor['u_energy_per_inference_above_idle_j'], 0.05 * 30 / 3000)
 
+    def test_load_below_idle_is_never_resolved(self):
+        load, idle = self.w('fp16', '1', 2.0), self.w('idle', '1', 3.0)
+        inc = ba.increment(load, idle, u_repeat=0.01)
+        self.assertAlmostEqual(inc['delta_w'], -1.0)
+        self.assertFalse(inc['resolved'])                 # 1 W the wrong way is not "exceeds"
+
     def test_undecidable_increment_is_unresolved(self):
         load, idle = self.w('fp16', '1', 4.0), self.w('idle', '1', 3.0)
         self.assertFalse(ba.increment(load, idle, None)['resolved'])
@@ -457,6 +463,14 @@ class ReportTest(unittest.TestCase):
         self.assertFalse(s['golden']['golden_i8']['all_correct'])
         self.assertEqual(s['golden']['golden_fp16']['run_inference_p99_us'], [3.0, 3.0, 3.0])
         self.assertEqual(s['vendor_control']['i8']['avg_ms'], 4.0)
+
+    def test_analysis_provenance(self):
+        an = self.clean['analyzer']
+        for key in ('utc', 'script_sha256', 'energy_rules_sha256', 'git_commit', 'git_dirty',
+                    'container_image', 'container_image_id', 'python', 'numpy_version',
+                    'resolved_packages'):
+            self.assertIn(key, an)
+        self.assertEqual(an['numpy_version'], np.__version__)
 
     def test_coverage_map_marks_the_unmeasured(self):
         cov = self.clean['coverage']

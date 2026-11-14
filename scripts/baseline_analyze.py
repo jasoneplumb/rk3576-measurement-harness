@@ -42,7 +42,10 @@ import argparse
 import csv
 import hashlib
 import json
+import os
+import platform
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import fnb58_energy_analyze as fea
@@ -329,7 +332,9 @@ def increment(load, idle, u_repeat):
     floor = max(budget, u_repeat)
     n, T = load['inferences'], load['window_s']
     return {'delta_w': d, 'budget_w': budget, 'u_repeat_w': u_repeat, 'floor_w': floor,
-            'resolved': abs(d) > floor,
+            # Directional: the claim is that load EXCEEDS idle. A load window below
+            # idle is never "resolved", however large the gap.
+            'resolved': d > floor,
             'energy_per_inference_above_idle_j': d * T / n,
             'u_energy_per_inference_above_idle_j': floor * T / n}
 
@@ -518,6 +523,7 @@ COVERAGE = {
 
 def report(a):
     import numpy as np
+    from benchmark import git_provenance, resolved_packages
     cfg = load_config(a.config)
     schedule = check_schedule(cfg)
     config_sha = sha256_file(a.config)
@@ -561,8 +567,14 @@ def report(a):
     golden, vendor = golden_block(cfg, board), vendor_block(cfg, board)
     out = {'schema': SUMMARY_SCHEMA, 'issue': cfg['issue'],
            'config': {'path': a.config, 'sha256': config_sha, 'content': cfg},
-           'analyzer': {'script_sha256': sha256_file(__file__),
-                        'energy_rules_sha256': sha256_file(fea.__file__)},
+           'analyzer': {'utc': datetime.now(timezone.utc).isoformat(),
+                        'script_sha256': sha256_file(__file__),
+                        'energy_rules_sha256': sha256_file(fea.__file__),
+                        **git_provenance(),
+                        'container_image': os.environ.get('CONTAINER_IMAGE'),
+                        'container_image_id': os.environ.get('CONTAINER_IMAGE_ID') or None,
+                        'python': platform.python_version(), 'numpy_version': np.__version__,
+                        'resolved_packages': resolved_packages()},
            'corpus_sha256': {'labels_csv': sha256_file(cfg['corpus']['labels_csv']),
                              'host_logits': sha256_file(cfg['corpus']['host_logits'])},
            'capture': {'start': capture_meta.get('start'), 'stop': capture_meta.get('stop')},
