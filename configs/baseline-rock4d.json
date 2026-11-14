@@ -1,0 +1,101 @@
+{
+  "schema": "baseline-config-1.0",
+  "issue": 107,
+  "description": "Consolidated ROCK 4D baseline: MobileNetV2 fp16 and int8 on the fixed ImageNetV2 subset. One boot, one continuous FNB58 capture, two counterbalanced passes of idle / fp16 load / int8 load windows, then the golden latency protocol and the vendor control. Read by scripts/baseline_board.sh, scripts/baseline_load.py, scripts/baseline_session.sh and scripts/baseline_analyze.py; no session parameter lives anywhere else.",
+  "board": {
+    "ssh": "radxa@192.168.1.210",
+    "dir": "rk3576-harness",
+    "python": ".venv/bin/python",
+    "results": "results_board_baseline",
+    "device_tree_model_contains": "ROCK 4D",
+    "foreign_process_pattern": "cg_|cg-ground|cg-run"
+  },
+  "runtime": {
+    "librknnrt_path": "/usr/lib/librknnrt.so",
+    "librknnrt_sha256": "d31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8"
+  },
+  "corpus": {
+    "inputs": "artifacts/imagenetv2/eval_inputs.npy",
+    "inputs_sha256": "76d6de64198058d0ac897e4ec0efe4ea69dee11a848f5c1ea038fa574085dbaa",
+    "labels_csv": "artifacts/imagenetv2/eval_images.csv",
+    "labels_csv_sha256": "736f4fe37c0823463104bed2b25614b5316792663ea637c13814e9e566e23ee0",
+    "manifest": "artifacts/imagenetv2/imagenetv2_manifest.json",
+    "manifest_sha256": "a998bfb88dbbcee03229578809af4945f20f8c283f5f7d6bf7eb2ed7502e891e",
+    "host_logits": "artifacts/imagenetv2/host_logits.npy",
+    "host_logits_sha256": "04103223948f1d3dbf3fa5b641055fbce516d22dfa0b0084b863afe19a3d3931",
+    "images": 1000
+  },
+  "arms": {
+    "idle": {
+      "kind": "idle"
+    },
+    "fp16": {
+      "kind": "load",
+      "model": "artifacts/mobilenetv2_rk3576.rknn",
+      "model_sha256": "36af7838c6ded5764f126a6ae3c9a23bbc86bf1f04e457bee8cc4403ff5d72b2"
+    },
+    "i8": {
+      "kind": "load",
+      "model": "artifacts/mobilenetv2_i8_rk3576.rknn",
+      "model_sha256": "a943fa371e2d79dd1a23d37d7599be40bf05ec24f7ab751174135cf2f41f71ac"
+    }
+  },
+  "load": {
+    "cpus": "4-7",
+    "core_mask": "0",
+    "warmup": 30
+  },
+  "window": {
+    "settle_s": 30,
+    "window_s": 300,
+    "tail_s": 10,
+    "gap_s": 30,
+    "arm_wait_timeout_s": 180
+  },
+  "schedule": [
+    "1:idle",
+    "1:fp16",
+    "1:i8",
+    "2:i8",
+    "2:fp16",
+    "2:idle"
+  ],
+  "golden": {
+    "input": "artifacts/mobilenetv2_input.npy",
+    "input_sha256": "a7b697c24a75115a79e14b281da7c4876d863f7fcd5afe94cd73440cd3d19efa",
+    "reference": "artifacts/mobilenetv2_reference.npy",
+    "reference_sha256": "e4b8d66089c0e36526a5c8e449b41f5dc6d19110892d6e160da656313a23943b",
+    "tolerance_basis": "artifacts/mobilenetv2_tolerance_justification.json",
+    "tolerance_basis_sha256": "1595154ce9f5da845eedc27cd5e183c6f1d6cdbdafab5dbe53e4b603d2f0d460",
+    "atol": 0.1,
+    "rtol": 0.0,
+    "warmup": 30,
+    "iterations": 200,
+    "repeats": 3,
+    "invocations": [
+      "",
+      "_repeat"
+    ]
+  },
+  "vendor": {
+    "binary": "artifacts/rknn_benchmark",
+    "provenance": "artifacts/rknn_benchmark.provenance.json",
+    "loops": 200,
+    "core_mask_arg": 1,
+    "ld_library_path": "/usr/lib"
+  },
+  "validity": {
+    "_note": "Sampling validity (gap 0.5 s, coverage >= 99 %, CRC-bad <= 0.1 %, offset uncertainty and spread <= 0.5 s, >= 99 % of samples >= 4.75 V) is #56's registered rule set, taken from scripts/fnb58_energy_analyze.py and not restated here.",
+    "min_offset_probes": 2,
+    "max_clock_anchor_disagreement_s": 0.005,
+    "window_length_slack_s": 2.0
+  },
+  "predictions": {
+    "p1_idle_power_w": [
+      2.0,
+      4.0
+    ],
+    "p3_min_fp16_host_agreement": 0.99,
+    "p4_max_accuracy_delta": 0.02
+  }
+}

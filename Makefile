@@ -42,7 +42,7 @@ DOCKER_RUN    = docker run --rm --platform $(PLATFORM) \
                 -e CONTAINER_IMAGE_ID="$$(docker image inspect -f '{{.Id}}' $(1) 2>/dev/null)" \
                 -v "$(CURDIR)":/work -w /work $(1)
 
-.PHONY: build model bench bench-repeat bench-1024 validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host mobilenetv2-corpus mobilenetv2-i8 mobilenetv2-refs mobilenetv2-contract mobilenetv2-analyze kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build limits-anchors clean
+.PHONY: build model bench bench-repeat bench-1024 validate test oracle verify evidence all convert-build convert resnet50 mobilenetv2 mobilenetv2-host mobilenetv2-corpus mobilenetv2-i8 mobilenetv2-refs mobilenetv2-contract mobilenetv2-analyze kws-build kws kws-host kws-logits kws-logits-host kws-corpus kws-i8 kws-corpus-host kws-corpus-contract kws-corpus-analyze kws-stage3-clips kws-stage3-tolerance kws-stage3-contract kws-stage3-host kws-stage3-analyze kws-stage4-streams kws-stage4-dev kws-stage4-tune kws-stage4-host kws-stage4-analyze capture-build kws-stage4b-analyze rknn-benchmark stream-build limits-anchors baseline-session baseline-analyze clean
 
 build:
 	docker build --platform $(PLATFORM) -t $(IMAGE) -f Dockerfile .
@@ -274,6 +274,16 @@ rknn-benchmark: ## Issue #18: build the unmodified vendor rknn_benchmark (v2.3.2
 
 stream-build: ## Issue #20: build the unmodified STREAM 5.10 (OpenMP) for the board -> artifacts/stream
 	./scripts/build_stream.sh
+
+BASELINE_CONFIG := configs/baseline-rock4d.json
+BASELINE_EVID   := results_board_baseline
+
+baseline-session: ## Issue #107 (bench host, board + FNB58 capture running): every window of $(BASELINE_CONFIG), then golden, vendor control, versions, evidence pull
+	BASELINE_CONFIG=$(BASELINE_CONFIG) EVID=$(BASELINE_EVID) scripts/baseline_session.sh run
+
+baseline-analyze: ## Issue #107: latency, throughput, power, energy per inference, accuracy -> $(BASELINE_EVID)/summary.json
+	$(call DOCKER_RUN,$(IMAGE)) python3 scripts/baseline_analyze.py report --config $(BASELINE_CONFIG) \
+		--evid $(BASELINE_EVID) --log $(BASELINE_EVID)/session_capture.jsonl --out $(BASELINE_EVID)/summary.json
 
 limits-anchors: ## Issue #104: four deterministic anchor models (sync/compute/memory/datamove) -> ONNX, input, reference, tolerance, RKNN
 	mkdir -p artifacts conversion_logs
