@@ -11,6 +11,6 @@ for p in scripts:
 print(f'PASS: {len(scripts)} Python scripts parse cleanly')
 for f in ['Dockerfile', 'Dockerfile.rknn', 'Dockerfile.kws', 'requirements.txt', 'requirements-kws.txt', 'README.md',
           'Makefile', 'CLAUDE.md', '.gitmodules', 'capture/ea_capture.c', 'capture/CMakeLists.txt',
-          'capture/es8388_loopback.conf']:
+          'capture/es8388_loopback.conf', 'configs/baseline-rock4d.json']:
     assert (root / f).exists(), f'missing {f}'
 print('PASS: required support files exist')
