@@ -53,4 +53,4 @@ are explicitly NOT measured.
 
 G1 ✅ build · G2 ✅ model+validation (deterministic hashes) · G3 ✅ correctness ·
 G4 ✅ 6 runs raw evidence · G5 ✅ provenance/coverage/uncertainty ·
-G6 ✅ private repo · G7 see `docs/results-rknn-conversion.md` (optional)
+G6 ✅ repo with committed sources (private when recorded) · G7 see `docs/results-rknn-conversion.md` (optional)

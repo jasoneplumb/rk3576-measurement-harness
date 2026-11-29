@@ -123,8 +123,8 @@ stage's acquisition boundary item for item:
   - the binary SHA256.
 - Every run record embeds that file and the SHA256 of the binary that ran.
 - **CI is unaffected.** `make validate` and `make test` need no C build
-  and no submodule checkout. The repository is private, so CI does not fetch
-  it.
+  and no submodule checkout, and CI's `actions/checkout` step does not request
+  submodules, so CI does not fetch it.
 
 **What is not adopted:**
 - **History (O-1):** off (`history_capacity = 0`).

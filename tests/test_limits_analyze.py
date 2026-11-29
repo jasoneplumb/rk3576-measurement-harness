@@ -10,6 +10,7 @@ import random
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
@@ -51,7 +52,9 @@ def t_run(npu, ddr, a, b, c, d=0.0):
 def workload_grid(w, a, b, c, d=0.0, t_set=50.0, t_get=30.0, zc_set=None, zc_get=None, cpu_low_run=1.0,
                   cpu_low_dm=1.0, perf_on_scale=1.0):
     """Every invocation a workload has in the registered schedule, both passes."""
-    out, seed = [], hash(w) % 1000
+    # zlib.crc32, not hash(): str hashes change with PYTHONHASHSEED, which made the
+    # synthetic noise, and so test_reversed_dominance_fails, differ per process (#115).
+    out, seed = [], zlib.crc32(w.encode()) % 1000
     for p in la.PASSES:
         for npu in la.NPU_MHZ:
             for ddr in la.DDR_MHZ:
