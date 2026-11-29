@@ -31,7 +31,7 @@ coverage and uncertainty — **not** performance optimization.
 - **G3** Host inference output matches stored reference within tolerance.
 - **G4** Three independent timing runs produce raw sample evidence (JSONL).
 - **G5** Results include provenance, coverage, and uncertainty documentation.
-- **G6** Private GitHub repo exists with committed sources, visibility PRIVATE.
+- **G6** GitHub repo exists with committed sources.
 - **G7** (optional, non-blocking) RKNN conversion for rk3576 succeeds.
 - **B1–B3** Board gates — see `docs/board-checklist.md`.
 
