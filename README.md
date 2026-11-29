@@ -4,6 +4,7 @@
 ![target](https://img.shields.io/badge/target-RK3576%20%2F%20ROCK%204D-blue)
 ![container](https://img.shields.io/badge/container-ubuntu%2022.04%20amd64-lightgrey)
 ![python](https://img.shields.io/badge/python-3.10-blue)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 Focus: a fully labeled measurement-coverage report with explicit uncertainty, and synchronous per-call latency. **Not** a hardware performance claim. Scope covered so far: a deterministic tiny CNN baseline, NPU multi-context and process-level concurrency characterization, and the keyword-spotting (KWS) streaming vertical slice (Stages 0–6: model → corpus accuracy → on-board MFCC → streaming → live microphone → whole-device energy at boundary 3 → duty cycling: power-state residency and latency).
 
@@ -198,3 +199,7 @@ Latency there is synchronous call wall time and power is boundary 3
 ## No OpenTelemetry dependency
 
 Each sample has a 32-hex `trace_id` and 16-hex `span_id` for future OpenTelemetry mapping. IDs are not active spans and no OpenTelemetry export is performed; they identify samples and are produced outside measured intervals. Export is roadmap Stage 8 in [the KWS slice design](docs/design-wake-word-slice.md).
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE). The `edge-audio` submodule carries its own license (also Apache-2.0).
