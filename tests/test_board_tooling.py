@@ -177,7 +177,9 @@ class BoardToolingTest(unittest.TestCase):
 
     def test_usage_errors_exit_2(self):
         for args in (('nope',), ('sync',), ('run',), ('up', 'x'), ('wait', '1', '2')):
-            self.assertEqual(self.run_board(*args).returncode, 2, args)
+            r = self.run_board(*args)
+            self.assertEqual(r.returncode, 2, args)
+            self.assertFalse(r.stderr.rstrip().endswith(" 2"), r.stderr)
 
 
 if __name__ == '__main__':

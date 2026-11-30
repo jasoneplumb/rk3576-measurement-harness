@@ -31,7 +31,7 @@ BOARD_WAIT_INTERVAL=${BOARD_WAIT_INTERVAL:-5}
   || { echo "board.sh: BOARD, BOARD_DIR and BOARD_BUSY_PATTERN must be set (in $CONF)" >&2; exit 2; }
 HOST=${BOARD#*@}
 
-die() { echo "board.sh: $*" >&2; exit "${2:-1}"; }
+die() { echo "board.sh: $1" >&2; exit "${2:-1}"; }
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=5"
 # shellcheck disable=SC2086  # SSH_OPTS is two options, split on purpose
 bssh() { ssh $SSH_OPTS "$BOARD" "$@"; }
