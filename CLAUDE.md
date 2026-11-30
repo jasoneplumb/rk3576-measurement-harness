@@ -38,5 +38,11 @@ coverage and uncertainty — **not** performance optimization.
 ## Workflow
 
 - `make validate` before every commit (static checks; no heavy deps needed).
+- Board access goes through `scripts/board.sh` (Make: `board-up`, `board-wait`,
+  `board-busy`, `board-sync REF=...`, `board-run CMD='...'`). The address is set
+  only in `configs/board.env`; never retype it, and never hand-write reboot-wait
+  loops or `git bundle` + `scp` syncs. The board is shared: `make board-busy`
+  (exit 0 = another job holds it) before any measured session. No ssh at all,
+  these commands included, inside a measured window.
 - Real gates require real execution: G2–G4 claims must come from container runs,
   not syntax checks.
