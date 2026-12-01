@@ -187,12 +187,15 @@ regenerated and the toolchain change recorded against results already
 published.
 
 That has a cost, stated here rather than left for a reader to find:
-**28 open Dependabot advisories stand against these pins** (issue #123):
+**29 open Dependabot advisories stand against these pins** (issue #123).
+Two distinct `protobuf` advisories apply, and they do not share a fix:
 
-| File | `onnx` | `protobuf` |
-| --- | --- | --- |
-| `requirements.txt` | 13 | 0 — cleared by the 4.25.8 bump below |
-| `requirements-kws.txt` | 13 | 2 — held, see below |
+| Advisory | Fixed in | `requirements.txt` (4.25.8) | `requirements-kws.txt` (3.20.3) |
+| --- | --- | --- | --- |
+| GHSA-8qvm-5x2c-j2w7 | 4.25.8 | cleared | open — `tf2onnx` caps `protobuf<4` |
+| GHSA-7gcm-g887-7qv7 | 5.29.6 only | open — `opentelemetry-proto` caps `protobuf<5.0` | open |
+
+With 13 `onnx` advisories against each file, that is 14 + 15 = 29.
 
 **Why they are not an exposure here.** The high-severity `onnx` advisories
 are untrusted-model threats: path traversal, path traversal via symlink,
@@ -213,10 +216,14 @@ look at those hash gates, not at the version numbers.
 - `protobuf==3.20.3` in `requirements-kws.txt` — held by `tf2onnx==1.16.1`,
   which requires `protobuf~=3.20`. `tf2onnx` 1.17.0 drops that ceiling, but
   changing it changes the KWS ONNX export and so the Stage 0–6 references.
-- `protobuf` in `requirements.txt` was **not** held: it moved 4.25.4 → 4.25.8,
-  a patch inside the same minor that no other pin constrains
-  (`onnx` requires `>=3.20.2`, `onnxruntime` is unconstrained), clearing two
-  high-severity advisories at no reproducibility cost.
+- `protobuf==4.25.8` in `requirements.txt` — moved from 4.25.4, a patch
+  inside the same minor, clearing GHSA-8qvm-5x2c-j2w7 at no reproducibility
+  cost. It cannot go further: GHSA-7gcm-g887-7qv7 is fixed only in 5.29.6,
+  and `opentelemetry-proto==1.27.0` requires `protobuf<5.0`. Reaching it
+  means moving `opentelemetry-proto` to 1.28.0 or later, which requires
+  `protobuf>=5.0` and changes the OTLP encoding `scripts/otel_export.py`
+  builds its messages from — a coupled upgrade with its own verification,
+  not a pin bump.
 
 The distinction is the point: a pin is held when moving it would cost a
 published result its provenance, not because updating is inconvenient.
