@@ -187,8 +187,12 @@ regenerated and the toolchain change recorded against results already
 published.
 
 That has a cost, stated here rather than left for a reader to find:
-**28 open Dependabot advisories stand against these pins** — 13 `onnx` and
-1 `protobuf` in each of the two files (issue #123).
+**28 open Dependabot advisories stand against these pins** (issue #123):
+
+| File | `onnx` | `protobuf` |
+| --- | --- | --- |
+| `requirements.txt` | 13 | 0 — cleared by the 4.25.8 bump below |
+| `requirements-kws.txt` | 13 | 2 — held, see below |
 
 **Why they are not an exposure here.** The high-severity `onnx` advisories
 are untrusted-model threats: path traversal, path traversal via symlink,
@@ -203,7 +207,7 @@ look at those hash gates, not at the version numbers.
 
 **What is held, and why.**
 
-- `onnx==1.16.2` — clearing every advisory needs 1.22.0, five minor versions
+- `onnx==1.16.2` — clearing every advisory needs 1.22.0, six minor versions
   of model-generation behaviour away. Moving it invalidates the stored
   references for every published result.
 - `protobuf==3.20.3` in `requirements-kws.txt` — held by `tf2onnx==1.16.1`,
