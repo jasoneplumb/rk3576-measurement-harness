@@ -29,10 +29,16 @@ on:
 
 jobs:
   review:
+    # The fork guard on the label path: GitHub withholds secrets from a
+    # `pull_request` run that originates in a fork, so the review step would
+    # reach claude-code-action with an empty token and fail the PR for a cause
+    # the contributor cannot see or fix. A fork PR skips the review instead.
+    # The dispatch path needs no guard; it is maintainer-triggered.
     if: >-
       github.event_name == 'workflow_dispatch'
       || (github.event.label.name == 'review-requested'
-          && contains(github.event.pull_request.labels.*.name, 'review-requested'))
+          && contains(github.event.pull_request.labels.*.name, 'review-requested')
+          && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
