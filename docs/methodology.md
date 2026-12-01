@@ -175,3 +175,44 @@ crash and never a silent pass.
   accelerator execution time.
 - Host (ORT/CPU) numbers say nothing about RK3576 NPU latency.
 - RKNN conversion or simulator success is not evidence of NPU execution.
+
+## Dependency pins and known advisories
+
+The toolchain is pinned exactly (`requirements.txt`, `requirements-kws.txt`)
+because a version change can change generated model bytes. The determinism
+gate regenerates the model and diffs `artifacts/model_manifest.json` against
+the first run, and every stored reference and tolerance is keyed to the
+toolchain that produced it. A pin moves only with its references
+regenerated and the toolchain change recorded against results already
+published.
+
+That has a cost, stated here rather than left for a reader to find:
+**28 open Dependabot advisories stand against these pins** — 13 `onnx` and
+1 `protobuf` in each of the two files (issue #123).
+
+**Why they are not an exposure here.** The high-severity `onnx` advisories
+are untrusted-model threats: path traversal, path traversal via symlink,
+TOCTOU arbitrary file read/write in `save_external_data`, a malicious model
+crashing the loader, and `onnx.hub.load(silent=True)` suppressing repository
+warnings. This harness parses only two kinds of model: ones it generates
+itself, and zoo models whose SHA-256 is pinned in the preparing script and
+enforced before anything parses the file (`scripts/prepare_resnet50.py`,
+`scripts/prepare_mobilenetv2.py`, which exit non-zero on a mismatch). It
+never calls `onnx.hub.load`. A reader who wants to check that claim should
+look at those hash gates, not at the version numbers.
+
+**What is held, and why.**
+
+- `onnx==1.16.2` — clearing every advisory needs 1.22.0, five minor versions
+  of model-generation behaviour away. Moving it invalidates the stored
+  references for every published result.
+- `protobuf==3.20.3` in `requirements-kws.txt` — held by `tf2onnx==1.16.1`,
+  which requires `protobuf~=3.20`. `tf2onnx` 1.17.0 drops that ceiling, but
+  changing it changes the KWS ONNX export and so the Stage 0–6 references.
+- `protobuf` in `requirements.txt` was **not** held: it moved 4.25.4 → 4.25.8,
+  a patch inside the same minor that no other pin constrains
+  (`onnx` requires `>=3.20.2`, `onnxruntime` is unconstrained), clearing two
+  high-severity advisories at no reproducibility cost.
+
+The distinction is the point: a pin is held when moving it would cost a
+published result its provenance, not because updating is inconvenient.

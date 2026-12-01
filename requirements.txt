@@ -1,5 +1,8 @@
+# Measurement toolchain, pinned exactly: a change here can change generated
+# model bytes, so see "Dependency pins and known advisories" in
+# docs/methodology.md before moving any line.
 numpy==1.26.4
 onnx==1.16.2
 onnxruntime==1.19.2
-protobuf==4.25.4
+protobuf==4.25.8
 opentelemetry-proto==1.27.0

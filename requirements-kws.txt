@@ -1,3 +1,6 @@
+# KWS export toolchain, pinned exactly. protobuf is held at 3.20.3 by
+# tf2onnx 1.16.1, which requires protobuf~=3.20 (i.e. <4). See "Dependency
+# pins and known advisories" in docs/methodology.md.
 numpy==1.26.4
 onnx==1.16.2
 protobuf==3.20.3
